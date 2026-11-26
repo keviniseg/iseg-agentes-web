@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agentes ISEG</title>
+    <link rel="stylesheet" href="https://unpkg.com/bpmn-js@17.11.1/dist/assets/diagram-js.css" />
+    <link rel="stylesheet" href="https://unpkg.com/bpmn-js@17.11.1/dist/assets/bpmn-js.css" />
+    <link rel="stylesheet" href="https://unpkg.com/bpmn-js@17.11.1/dist/assets/bpmn-font/css/bpmn-embedded.css" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%231A1A1A'/><rect x='4' y='4' width='8' height='8' rx='2' fill='%232BD6C5'/></svg>" />
+  </head>
+  <body>
+    <!-- Ingreso -->
+    <section id="login" class="login" hidden>
+      <form id="login-form" class="login-card">
+        <img src="logo_light.svg" alt="ISEG One" class="login-logo" />
+        <h1>Agentes ISEG</h1>
+        <p class="muted">Ingresa con tu cuenta de la plataforma de agentes.</p>
+        <label for="email">Usuario o email</label>
+        <input id="email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+        <label for="password">Contraseña</label>
+        <input id="password" type="password" autocomplete="current-password" required />
+        <button class="btn primary" type="submit">Ingresar</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Aplicación -->
+    <div id="app" class="app" hidden>
+      <aside class="sidebar">
+        <div class="sidebar-brand"><img src="logo_light.svg" alt="ISEG One" draggable="false" /></div>
+        <nav class="sidebar-nav" id="nav" aria-label="Agentes"></nav>
+        <div class="sidebar-foot">
+          <div class="side-user">
+            <span class="suite-avatar" id="avatar" aria-hidden="true"></span>
+            <div class="side-user-text">
+              <span class="side-user-name" id="user-name"></span>
+              <span class="side-user-mail" id="user-mail"></span>
+            </div>
+            <button class="side-logout" id="change-pass" type="button" aria-label="Cambiar contraseña" title="Cambiar contraseña">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2"/><path d="m16 7 3 3"/><path d="m19 4 2 2"/></svg>
+            </button>
+            <button class="side-logout" id="logout" type="button" aria-label="Cerrar sesión" title="Cerrar sesión">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="app-main" id="main"></main>
+    </div>
+
+    <!-- Diagrama BPMN a pantalla completa -->
+    <dialog id="bpmn-full" class="bpmn-full" aria-labelledby="bpmn-full-title">
+      <header class="bpmn-full-bar">
+        <div class="bpmn-full-title">
+          <h2 id="bpmn-full-title"></h2>
+          <span id="bpmn-full-meta" class="faint"></span>
+        </div>
+        <div class="bpmn-full-tools" role="group" aria-label="Zoom">
+          <button class="btn small" type="button" data-zoom="out" aria-label="Alejar" title="Alejar">−</button>
+          <button class="btn small" type="button" data-zoom="in" aria-label="Acercar" title="Acercar">+</button>
+          <button class="btn small" type="button" data-zoom="fit">Ajustar</button>
+          <a class="btn small primary" id="bpmn-full-download" download>Descargar .bpmn</a>
+          <button class="btn small" type="button" id="bpmn-full-close">Cerrar</button>
+        </div>
+      </header>
+      <div class="bpmn-full-canvas" id="bpmn-full-canvas"></div>
+      <p class="bpmn-full-hint faint">Rueda del mouse para acercar, arrastra para moverte. Esc para cerrar.</p>
+    </dialog>
+
+    <!-- Cambio de contraseña -->
+    <dialog id="pass-dialog" class="pass-dialog" aria-labelledby="pass-title">
+      <form id="pass-form" method="dialog">
+        <h2 id="pass-title">Cambiar contraseña</h2>
+        <label for="pass-actual">Contraseña actual</label>
+        <input id="pass-actual" type="password" autocomplete="current-password" required />
+        <label for="pass-nueva">Nueva contraseña (10 caracteres o más)</label>
+        <input id="pass-nueva" type="password" autocomplete="new-password" minlength="10" required />
+        <label for="pass-confirma">Repite la nueva contraseña</label>
+        <input id="pass-confirma" type="password" autocomplete="new-password" minlength="10" required />
+        <p id="pass-error" class="error" role="alert"></p>
+        <div class="pass-actions">
+          <button class="btn" type="button" id="pass-cancel">Cancelar</button>
+          <button class="btn primary" type="submit">Cambiar contraseña</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="https://unpkg.com/bpmn-js@17.11.1/dist/bpmn-navigated-viewer.production.min.js" integrity="sha384-izUzsqBpTLenW0ylFgbiLMoW5T0/fTAi+oOM/yuwnzOZAc8OFynG1LHJGsCWEP4G" crossorigin="anonymous"></script>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

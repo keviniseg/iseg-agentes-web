@@ -1,0 +1,657 @@
+// Agentes ISEG: ingreso, chat por agente (streaming), procesos con BPMN y administración.
+// Sin build: módulo ES nativo. Todo texto de agentes se inserta como texto (nunca innerHTML).
+
+import { apiUrl, authHeaders, downloadProps, fetchCredentials, remote, download, setToken } from "./config.js";
+import { designPanel, renderTablero } from "./disenos.js";
+import { canLeave, closeModeler, modelerHash, renderMapa, renderModelador } from "./procesos.js";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const state = { me: null, agents: [], current: null, threads: {}, viewer: null, procesoSel: null };
+
+// ------------------------------------------------------------------ utilidades
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k === "color") node.style.setProperty("--c", v);
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) node.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+function load(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function save(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* almacenamiento no disponible: solo se pierde la conveniencia */
+  }
+}
+
+function toast(text) {
+  const t = el("div", { class: "toast", role: "status" }, text);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString("es-PE", { dateStyle: "short", timeStyle: "short" }) : "");
+
+// Markdown mínimo y seguro: párrafos, listas, **negrita**, `código` y enlaces http(s).
+function markdown(text) {
+  const frag = document.createDocumentFragment();
+  const inline = (line) => {
+    const out = [];
+    const re = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)]+)/g;
+    let last = 0;
+    for (const m of line.matchAll(re)) {
+      if (m.index > last) out.push(line.slice(last, m.index));
+      const tok = m[0];
+      if (tok.startsWith("**")) out.push(el("strong", {}, tok.slice(2, -2)));
+      else if (tok.startsWith("`")) out.push(el("code", {}, tok.slice(1, -1)));
+      else out.push(el("a", { href: tok, target: "_blank", rel: "noopener noreferrer" }, tok));
+      last = m.index + tok.length;
+    }
+    if (last < line.length) out.push(line.slice(last));
+    return out;
+  };
+  let list = null;
+  for (const raw of String(text || "").split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (bullet || numbered) {
+      const tag = bullet ? "ul" : "ol";
+      if (!list || list.tagName.toLowerCase() !== tag) {
+        list = el(tag);
+        frag.append(list);
+      }
+      list.append(el("li", {}, inline((bullet || numbered)[1])));
+      continue;
+    }
+    list = null;
+    if (!line.trim()) continue;
+    const heading = line.match(/^#{1,4}\s+(.*)$/);
+    frag.append(heading ? el("p", {}, el("strong", {}, heading[1])) : el("p", {}, inline(line)));
+  }
+  return frag;
+}
+
+// ------------------------------------------------------------------ API
+async function api(path, { method = "GET", body } = {}) {
+  const headers = authHeaders();
+  if (method !== "GET") headers["X-ISEG-CSRF"] = "1";
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(apiUrl(path), {
+    method,
+    headers,
+    credentials: fetchCredentials,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (res.status === 401 && path !== "/auth/login") {
+    setToken("");
+    showLogin();
+    throw new Error("Sesión vencida");
+  }
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* sin JSON */
+    }
+    const msg = typeof detail === "string" ? detail : detail?.mensaje || JSON.stringify(detail);
+    const err = new Error(msg);
+    err.status = res.status;
+    err.detail = detail;
+    throw err;
+  }
+  const type = res.headers.get("content-type") || "";
+  return type.includes("json") ? res.json() : res.text();
+}
+
+/** POST con respuesta SSE (fetch + lector): EventSource no permite POST. */
+async function streamChat(agentId, body, onEvent) {
+  const res = await fetch(apiUrl(`/agentes/${agentId}/chat`), {
+    method: "POST",
+    credentials: fetchCredentials,
+    headers: { ...authHeaders(), "Content-Type": "application/json", "X-ISEG-CSRF": "1" },
+    body: JSON.stringify({ ...body, stream: true }),
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* sin JSON */
+    }
+    throw new Error(detail);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.search(/\r?\n\r?\n/)) >= 0) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx).replace(/^\r?\n\r?\n/, "");
+      let type = "message";
+      const data = [];
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith("event:")) type = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+      }
+      if (data.length) onEvent(type, JSON.parse(data.join("\n")));
+    }
+  }
+}
+
+// ------------------------------------------------------------------ ingreso
+function showLogin() {
+  $("#app").hidden = true;
+  $("#login").hidden = false;
+  $("#email").focus();
+}
+
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#login-error").textContent = "";
+  try {
+    const me = await api("/auth/login", {
+      method: "POST",
+      body: { email: $("#email").value, password: $("#password").value },
+    });
+    $("#password").value = "";
+    // Solo llega token cuando las pantallas están en otro dominio (GitHub Pages).
+    if (me.token) setToken(me.token);
+    delete me.token;
+    start(me);
+  } catch (err) {
+    $("#login-error").textContent = err.message;
+  }
+});
+
+$("#logout").addEventListener("click", async () => {
+  await api("/auth/logout", { method: "POST" }).catch(() => {});
+  setToken("");
+  location.hash = "";
+  showLogin();
+});
+
+// ------------------------------------------------------------------ navegación
+function start(me) {
+  state.me = me;
+  state.agents = me.agentes;
+  state.threads = load(`iseg_threads_${me.email}`, {});
+  $("#login").hidden = true;
+  $("#app").hidden = false;
+  $("#user-name").textContent = me.nombre;
+  $("#user-mail").textContent = me.email;
+  $("#avatar").textContent = me.nombre
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("");
+  renderNav();
+  route();
+}
+
+function renderNav() {
+  const nav = $("#nav");
+  nav.replaceChildren();
+  if (state.agents.some((a) => a.tipo === "control")) {
+    nav.append(
+      el("div", { class: "side-label" }, "Procesos"),
+      el(
+        "a",
+        { class: "side-link", href: "#/procesos", "data-agent": "__mapa", color: "#2BD6C5" },
+        el("span", { class: "dot" }),
+        el("span", { class: "who" }, "Mapa de procesos", el("small", {}, "Ver y dibujar por área")),
+      ),
+    );
+  }
+  const groups = [
+    ["Coordinación", (a) => a.tipo === "orquestador"],
+    ["Control de gestión por área", (a) => a.tipo === "control"],
+    ["Diseño", (a) => a.tipo === "diseno"],
+    ["Administración", (a) => a.tipo === "admin"],
+  ];
+  for (const [label, test] of groups) {
+    const items = state.agents.filter(test);
+    if (!items.length) continue;
+    nav.append(el("div", { class: "side-label" }, label));
+    for (const a of items) {
+      nav.append(
+        el(
+          "a",
+          { class: "side-link", href: `#/agente/${a.id}`, "data-agent": a.id, color: a.color },
+          el("span", { class: "dot" }),
+          el("span", { class: "who" }, a.tipo === "control" ? a.grupo_nombre : a.personaje, el("small", {}, a.tipo === "control" ? a.personaje : a.rol)),
+        ),
+      );
+    }
+  }
+  if (state.me.rol === "admin") {
+    nav.append(
+      el("a", { class: "side-link", href: "#/admin", "data-agent": "__admin" }, el("span", { class: "dot", color: "#BFBFBF" }), el("span", { class: "who" }, "Panel de administración", el("small", {}, "Usuarios, accesos y auditoría"))),
+    );
+  }
+}
+
+function markNav(id) {
+  document.querySelectorAll(".side-link").forEach((l) => l.classList.toggle("active", l.dataset.agent === id));
+}
+
+const ctx = () => ({ api, el, $, toast, fmtDate, state, markNav });
+
+async function route() {
+  if (!state.me) return;
+  if (location.hash !== modelerHash() && !canLeave()) {
+    history.replaceState(null, "", modelerHash()); // se queda en el modelador
+    return;
+  }
+  const [, view, id] = (location.hash || "").split("/");
+  if (view !== "modelar") closeModeler();
+  if (view === "modelar" && id) return renderModelador(ctx(), id);
+  if (view === "procesos" && !id) return renderMapa(ctx());
+  if (view === "disenos" && id && state.agents.some((a) => a.id === "diseno")) return renderTablero(ctx(), id);
+  if (view === "admin" && state.me.rol === "admin") return renderAdmin();
+  if (view === "procesos" && id) {
+    try {
+      const p = await api(`/procesos/${id}`);
+      state.procesoSel = id;
+      return renderAgent(`control_${p.area_id}`);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  const agentId = view === "agente" && state.agents.some((a) => a.id === id) ? id : state.agents[0]?.id;
+  if (!agentId) {
+    $("#main").replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, "Sin agentes asignados"), "Pide a un administrador que te dé acceso a un agente."));
+    return;
+  }
+  renderAgent(agentId);
+}
+window.addEventListener("hashchange", route);
+
+// ------------------------------------------------------------------ chat por agente
+function renderAgent(agentId) {
+  const agent = state.agents.find((a) => a.id === agentId);
+  state.current = agent;
+  markNav(agentId);
+  const isControl = agent.tipo === "control";
+  const isDiseno = agent.tipo === "diseno";
+  const messages = el("div", { class: "messages", "aria-live": "polite" });
+  const input = el("textarea", { rows: 2, placeholder: isControl ? "Cuéntame qué proceso quieres documentar…" : "Escribe tu mensaje…", "aria-label": "Mensaje" });
+  const send = el("button", { class: "btn primary", type: "submit" }, "Enviar");
+  const composer = el("form", { class: "composer" }, input, send);
+  const chat = el("section", { class: "chat", "aria-label": "Conversación" }, messages, composer);
+  const workspace = el("div", { class: `workspace${isControl || isDiseno ? " with-panel" : ""}` }, chat);
+  if (isControl) workspace.append(processPanel(agent));
+  if (isDiseno) workspace.append(designPanel(ctx()));
+
+  const head = el(
+    "header",
+    { class: "page-head" },
+    el("div", {}, el("h1", {}, isControl ? `Control de gestión: ${agent.grupo_nombre}` : agent.personaje), el("p", {}, isControl ? `${agent.personaje}, ${agent.rol}` : agent.rol)),
+    el("div", { class: "spacer" }),
+    el("button", { class: "btn small", type: "button", onclick: () => newConversation(agentId) }, "Nueva conversación"),
+  );
+  $("#main").replaceChildren(head, workspace);
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      composer.requestSubmit();
+    }
+  });
+  composer.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    sendMessage(agent, text, messages, send);
+  });
+  loadConversation(agent, messages);
+  input.focus();
+}
+
+function newConversation(agentId) {
+  delete state.threads[agentId];
+  save(`iseg_threads_${state.me.email}`, state.threads);
+  renderAgent(agentId);
+}
+
+async function loadConversation(agent, messages) {
+  const thread = state.threads[agent.id];
+  if (!thread) return emptyChat(agent, messages);
+  try {
+    const conv = await api(`/conversaciones/${thread}`);
+    messages.replaceChildren();
+    for (const t of conv.turnos) {
+      messages.append(el("div", { class: "msg user" }, t.entrada));
+      const body = el("div", { class: "body" });
+      body.append(markdown(t.salida || (t.estado === "en_curso" ? "Trabajando…" : "")));
+      messages.append(el("div", { class: "msg agent" }, el("div", { class: "author" }, agent.personaje), body));
+    }
+    if (!conv.turnos.length) emptyChat(agent, messages);
+    messages.scrollTop = messages.scrollHeight;
+  } catch {
+    delete state.threads[agent.id];
+    emptyChat(agent, messages);
+  }
+}
+
+function emptyChat(agent, messages) {
+  const tips = {
+    control: "Cuéntale qué proceso del área quieres documentar. Te hará preguntas, irá guardando el modelo y al final generará el diagrama, que podrás ver y editar en el modelador.",
+    orquestador: "Dime qué necesitas y te derivo al agente adecuado.",
+    diseno: "Cuéntale qué tablero necesitas y sube tu planilla en el panel de la derecha. Te hará preguntas para llenar el requerimiento y generará el tablero con la plantilla de InsightX.",
+    admin: "Pregunta por usuarios, accesos, uso o auditoría de la plataforma.",
+  };
+  messages.replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, `Habla con ${agent.personaje}`), tips[agent.tipo] || agent.descripcion));
+}
+
+async function sendMessage(agent, text, messages, sendBtn) {
+  messages.querySelector(".empty-chat")?.remove();
+  messages.append(el("div", { class: "msg user" }, text));
+  const body = el("div", { class: "body thinking" }, "Pensando");
+  const activity = el("div", { class: "activity" });
+  const bubble = el("div", { class: "msg agent" }, el("div", { class: "author" }, agent.personaje), body, activity);
+  messages.append(bubble);
+  messages.scrollTop = messages.scrollHeight;
+  sendBtn.disabled = true;
+  let gotText = false;
+  let threadId = state.threads[agent.id];
+  const setText = (t) => {
+    body.classList.remove("thinking");
+    body.replaceChildren(markdown(t));
+    gotText = true;
+  };
+  try {
+    await streamChat(agent.id, { mensaje: text, thread_id: threadId || null }, (type, ev) => {
+      if (type === "accepted") {
+        threadId = ev.thread_id;
+        state.threads[agent.id] = threadId;
+        save(`iseg_threads_${state.me.email}`, state.threads);
+      } else if (type === "tool_used") {
+        activity.append(el("span", { class: "chip live" }, `🔧 ${ev.tool.replaceAll("_", " ")}`));
+      } else if (type === "delegation") {
+        const to = state.agents.find((a) => a.id === ev.para);
+        activity.append(el("span", { class: "chip live" }, `Consulta a ${to ? to.personaje : ev.para}`));
+      } else if (type === "message" && !ev.para && ev.agent_id === agent.id) {
+        setText(ev.texto);
+      } else if (type === "tool_denied") {
+        activity.append(el("span", { class: "chip" }, `⛔ ${ev.motivo}`));
+      } else if (type === "run_finished" && ev.estado !== "completado") {
+        activity.append(el("span", { class: "chip" }, `La respuesta terminó con estado ${ev.estado}`));
+      }
+      messages.scrollTop = messages.scrollHeight;
+    });
+    if (!gotText && threadId) {
+      const conv = await api(`/conversaciones/${threadId}`);
+      setText(conv.turnos.at(-1)?.salida || "(sin respuesta)");
+    }
+  } catch (err) {
+    body.classList.remove("thinking");
+    body.replaceChildren(el("p", { class: "error" }, err.message));
+  } finally {
+    sendBtn.disabled = false;
+    if (agent.tipo === "control") refreshProcesses(agent);
+  }
+}
+
+// ------------------------------------------------------------------ procesos del área
+function processPanel(agent) {
+  const panel = el(
+    "aside",
+    { class: "panel", "aria-label": "Procesos del área" },
+    el("div", { class: "panel-head" }, el("h2", {}, `Procesos de ${agent.grupo_nombre}`), el("button", { class: "btn small", type: "button", onclick: () => refreshProcesses(agent) }, "Actualizar")),
+    el("ul", { class: "proc-list", id: "proc-list" }),
+    el("div", { class: "proc-detail", id: "proc-detail" }, el("div", { class: "canvas" }, el("div", { class: "empty" }, "Cuando el agente genere el BPMN de un proceso, lo verás aquí."))),
+  );
+  queueMicrotask(() => refreshProcesses(agent));
+  return panel;
+}
+
+async function refreshProcesses(agent) {
+  const list = $("#proc-list");
+  if (!list) return;
+  let procesos = [];
+  try {
+    procesos = await api(`/procesos?area=${agent.area}`);
+  } catch (e) {
+    list.replaceChildren(el("li", { class: "faint" }, e.message));
+    return;
+  }
+  if (!procesos.length) {
+    list.replaceChildren(el("li", { class: "faint", style: "padding:8px 10px" }, "Todavía no hay procesos documentados en esta área."));
+    return;
+  }
+  if (!state.procesoSel || !procesos.some((p) => p.proceso_id === state.procesoSel)) state.procesoSel = procesos[0].proceso_id;
+  list.replaceChildren(
+    ...procesos.map((p) =>
+      el(
+        "li",
+        {},
+        el(
+          "button",
+          { type: "button", "aria-current": p.proceso_id === state.procesoSel, onclick: () => { state.procesoSel = p.proceso_id; refreshProcesses(agent); } },
+          el("span", { class: "name" }, p.nombre),
+          el("span", { class: "faint" }, `v${p.version}`),
+          el("span", { class: `estado ${p.estado}` }, p.estado),
+        ),
+      ),
+    ),
+  );
+  showProcess(state.procesoSel);
+}
+
+async function showProcess(id) {
+  const detail = $("#proc-detail");
+  if (!detail) return;
+  const p = await api(`/procesos/${id}`);
+  const v = p.validacion;
+  const canvas = el("div", { class: "canvas" });
+  const actions = [];
+  if (p.bpmn_disponible) {
+    actions.push(el("a", { class: "btn small primary", href: `#/modelar/${id}` }, "Abrir en el modelador"));
+    actions.push(el("button", { class: "btn small", type: "button", onclick: () => openFullDiagram(p) }, "Ver diagrama completo"));
+    actions.push(el("a", { class: "btn small", ...downloadProps(`/procesos/${id}/bpmn`, "proceso.bpmn") }, "Descargar .bpmn"));
+  }
+  if (state.me.rol === "admin" && p.estado === "revision") {
+    actions.push(el("button", { class: "btn small", type: "button", onclick: () => decide(id, "aprobar") }, "Aprobar"));
+    actions.push(el("button", { class: "btn small danger", type: "button", onclick: () => decide(id, "devolver") }, "Devolver"));
+  }
+  const findings = el(
+    "div",
+    { class: "findings" },
+    v.errores.length ? [el("h3", {}, "Falta para generar el BPMN"), el("ul", { class: "bad" }, v.errores.map((e) => el("li", {}, e)))] : el("p", { class: "ok" }, "Sin errores bloqueantes."),
+    v.advertencias.length ? [el("h3", {}, "Para mejorar el control de gestión"), el("ul", {}, v.advertencias.map((a) => el("li", {}, a)))] : null,
+    v.preguntas_sugeridas.length ? [el("h3", {}, "Preguntas pendientes"), el("ul", {}, v.preguntas_sugeridas.map((q) => el("li", {}, q)))] : null,
+  );
+  detail.replaceChildren(
+    el("div", { class: "proc-meta" }, el("span", { class: "title" }, p.nombre), el("span", { class: `estado ${p.estado}` }, p.estado), el("span", { class: "faint" }, `versión ${p.version}, ${fmtDate(p.actualizado_at)}`), ...actions),
+    canvas,
+    findings,
+  );
+  if (!p.bpmn_disponible) {
+    canvas.append(el("div", { class: "empty" }, "Este proceso aún no tiene BPMN. El agente lo genera cuando no quedan errores bloqueantes."));
+    return;
+  }
+  const xml = await api(`/procesos/${id}/bpmn`);
+  state.xml = xml;
+  if (state.viewer) state.viewer.destroy();
+  // eslint-disable-next-line no-undef
+  state.viewer = new BpmnJS({ container: canvas });
+  try {
+    await state.viewer.importXML(xml);
+    state.viewer.get("canvas").zoom("fit-viewport");
+    canvas.title = "Doble clic para verlo en pantalla completa";
+    canvas.addEventListener("dblclick", () => openFullDiagram(p));
+  } catch (e) {
+    canvas.replaceChildren(el("div", { class: "empty" }, `No se pudo dibujar el BPMN: ${e.message}`));
+  }
+}
+
+// ------------------------------------------------------------------ diagrama completo
+const fullDialog = $("#bpmn-full");
+let fullViewer = null;
+
+async function openFullDiagram(p) {
+  $("#bpmn-full-title").textContent = p.nombre;
+  $("#bpmn-full-meta").textContent = `versión ${p.version} · ${p.estado}`;
+  const fullPath = `/procesos/${p.proceso_id}/bpmn`;
+  $("#bpmn-full-download").href = apiUrl(fullPath);
+  $("#bpmn-full-download").onclick = remote
+    ? (e) => {
+        e.preventDefault();
+        download(fullPath, "proceso.bpmn").catch((err) => toast(err.message));
+      }
+    : null;
+  fullDialog.showModal();
+  const xml = state.xml ?? (await api(`/procesos/${p.proceso_id}/bpmn`));
+  if (fullViewer) fullViewer.destroy();
+  const container = $("#bpmn-full-canvas");
+  container.replaceChildren();
+  // eslint-disable-next-line no-undef
+  fullViewer = new BpmnJS({ container });
+  try {
+    await fullViewer.importXML(xml);
+    fullViewer.get("canvas").zoom("fit-viewport", "auto");
+  } catch (e) {
+    container.replaceChildren(el("div", { class: "empty" }, `No se pudo dibujar el BPMN: ${e.message}`));
+  }
+}
+
+fullDialog.querySelectorAll("[data-zoom]").forEach((b) =>
+  b.addEventListener("click", () => {
+    if (!fullViewer) return;
+    const canvas = fullViewer.get("canvas");
+    const mode = b.dataset.zoom;
+    if (mode === "fit") canvas.zoom("fit-viewport", "auto");
+    else canvas.zoom(canvas.zoom() * (mode === "in" ? 1.25 : 0.8));
+  }),
+);
+$("#bpmn-full-close").addEventListener("click", () => fullDialog.close());
+
+// ------------------------------------------------------------------ contraseña
+const passDialog = $("#pass-dialog");
+$("#change-pass").addEventListener("click", () => {
+  $("#pass-form").reset();
+  $("#pass-error").textContent = "";
+  passDialog.showModal();
+  $("#pass-actual").focus();
+});
+$("#pass-cancel").addEventListener("click", () => passDialog.close());
+$("#pass-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const nueva = $("#pass-nueva").value;
+  if (nueva !== $("#pass-confirma").value) {
+    $("#pass-error").textContent = "Las dos contraseñas nuevas no coinciden.";
+    return;
+  }
+  try {
+    await api("/auth/contrasena", { method: "POST", body: { actual: $("#pass-actual").value, nueva } });
+    passDialog.close();
+    setToken(""); // el servidor cerró todas las sesiones
+    $("#pass-form").reset();
+    showLogin();
+    toast("Contraseña cambiada. Ingresa con la nueva.");
+  } catch (err) {
+    $("#pass-error").textContent = err.message;
+  }
+});
+
+async function decide(id, action) {
+  try {
+    await api(`/procesos/${id}/${action}`, { method: "POST", body: {} });
+    toast(action === "aprobar" ? "Proceso aprobado" : "Proceso devuelto a borrador");
+    if (state.current) refreshProcesses(state.current);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+// ------------------------------------------------------------------ administración
+async function renderAdmin() {
+  markNav("__admin");
+  state.current = null;
+  const [users, uso, audit] = await Promise.all([api("/admin/usuarios"), api("/admin/uso?dias=30"), api("/admin/auditoria?limite=40")]);
+  const allAgents = (await api("/org")).agentes;
+
+  const userRows = users.map((u) => {
+    const checks = allAgents.map((a) => el("label", {}, el("input", { type: "checkbox", value: a.id, checked: u.agentes.includes(a.id) }), a.tipo === "control" ? a.grupo_nombre : a.personaje));
+    const pick = el("div", { class: "agents-pick" }, checks);
+    const rol = el("select", { "aria-label": `Rol de ${u.email}` }, ["usuario", "admin"].map((r) => el("option", { value: r, selected: r === u.rol }, r)));
+    const activo = el("input", { type: "checkbox", checked: u.activo, "aria-label": `Activo ${u.email}` });
+    const saveBtn = el("button", { class: "btn small", type: "button" }, "Guardar");
+    saveBtn.addEventListener("click", async () => {
+      saveBtn.disabled = true;
+      try {
+        await api(`/admin/usuarios/${u.usuario_id}`, { method: "PATCH", body: { rol: rol.value, activo: activo.checked } });
+        const agentes = [...pick.querySelectorAll("input:checked")].map((i) => i.value);
+        await api(`/admin/usuarios/${u.usuario_id}/agentes`, { method: "PUT", body: { agentes } });
+        toast(`Accesos de ${u.email} guardados`);
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+    return el("tr", {}, el("td", {}, el("strong", {}, u.nombre), el("div", { class: "faint" }, u.email)), el("td", {}, rol), el("td", {}, activo), el("td", {}, u.rol === "admin" ? el("span", { class: "faint" }, "Todos (admin)") : pick), el("td", {}, saveBtn));
+  });
+
+  const form = el(
+    "form",
+    { class: "grid-form" },
+    el("div", {}, el("label", { for: "nu-email" }, "Email"), el("input", { id: "nu-email", type: "email", required: true })),
+    el("div", {}, el("label", { for: "nu-nombre" }, "Nombre"), el("input", { id: "nu-nombre", required: true })),
+    el("div", {}, el("label", { for: "nu-pass" }, "Contraseña inicial (10+)"), el("input", { id: "nu-pass", type: "password", minlength: 10, required: true })),
+    el("div", {}, el("label", { for: "nu-rol" }, "Rol"), el("select", { id: "nu-rol" }, el("option", { value: "usuario" }, "usuario"), el("option", { value: "admin" }, "admin"))),
+    el("button", { class: "btn primary", type: "submit" }, "Crear usuario"),
+  );
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/admin/usuarios", { method: "POST", body: { email: $("#nu-email").value, nombre: $("#nu-nombre").value, password: $("#nu-pass").value, rol: $("#nu-rol").value } });
+      toast("Usuario creado. Ahora asígnale agentes.");
+      renderAdmin();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  const money = (x) => `US$ ${Number(x || 0).toFixed(4)}`;
+  $("#main").replaceChildren(
+    el("header", { class: "page-head" }, el("div", {}, el("h1", {}, "Panel de administración"), el("p", {}, "Usuarios, accesos a agentes, uso y auditoría."))),
+    el(
+      "div",
+      { class: "admin" },
+      el("section", { class: "card" }, el("h2", {}, "Usuarios y accesos"), el("table", {}, el("thead", {}, el("tr", {}, ["Usuario", "Rol", "Activo", "Agentes", ""].map((h) => el("th", {}, h)))), el("tbody", {}, userRows)), el("h2", { style: "margin-top:20px" }, "Nuevo usuario"), form),
+      el(
+        "section",
+        { class: "card" },
+        el("h2", {}, "Uso de los últimos 30 días (costo equivalente API)"),
+        el("table", {}, el("thead", {}, el("tr", {}, ["Agente", "Corridas", "Costo", "Tokens entrada", "Tokens salida"].map((h) => el("th", {}, h)))), el("tbody", {}, uso.por_agente.map((r) => el("tr", {}, el("td", {}, r.agent_id), el("td", {}, r.corridas), el("td", {}, money(r.costo_usd)), el("td", {}, r.tokens_entrada), el("td", {}, r.tokens_salida))))),
+      ),
+      el("section", { class: "card" }, el("h2", {}, "Auditoría reciente"), el("table", {}, el("thead", {}, el("tr", {}, ["Fecha", "Quién", "Acción", "Objetivo"].map((h) => el("th", {}, h)))), el("tbody", {}, audit.map((a) => el("tr", {}, el("td", {}, fmtDate(a.ts)), el("td", {}, a.actor), el("td", {}, a.accion.replaceAll("_", " ")), el("td", { class: "faint" }, a.objetivo || "")))))),
+    ),
+  );
+}
+
+// ------------------------------------------------------------------ arranque
+api("/auth/yo").then(start).catch(() => showLogin());
