@@ -246,6 +246,11 @@ function renderNav() {
   }
   if (state.me.rol === "admin") {
     nav.append(
+      el("div", { class: "side-label" }, "Oficina"),
+      // Relativo: funciona servido por FastAPI (/app -> /oficina) y en GitHub Pages.
+      el("a", { class: "side-link", href: "../oficina/" }, el("span", { class: "dot", color: "#A3D4CC" }), el("span", { class: "who" }, "Oficina virtual", el("small", {}, "Ver a los agentes trabajar"))),
+    );
+    nav.append(
       el("a", { class: "side-link", href: "#/admin", "data-agent": "__admin" }, el("span", { class: "dot", color: "#BFBFBF" }), el("span", { class: "who" }, "Panel de administración", el("small", {}, "Usuarios, accesos y auditoría"))),
     );
   }
