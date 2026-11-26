@@ -2,7 +2,7 @@
 // Al publicar en GitHub Pages, scripts/publicar_pages.py reemplaza esta línea por la URL
 // pública de la API (ngrok). En ese modo la sesión viaja como cabecera Bearer guardada en
 // localStorage, porque una cookie de otro dominio sería de terceros.
-export const API_BASE = "https://prisoners-fix-folding-night.trycloudflare.com";
+export const API_BASE = "https://coauthor-upstairs-natural.ngrok-free.dev";
 
 export const remote = API_BASE !== "";
 const KEY = "iseg_sesion";
