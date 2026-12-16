@@ -46,18 +46,19 @@ export function makeLook(agent, color) {
  * Dibuja a una persona de frente con los pies en (x, y).
  * frame: 0/1 alterna las piernas al caminar. raised: brazo levantado (cartel).
  */
-export function drawPerson(ctx, x, y, look, { frame = 0, walking = false, raised = false } = {}) {
-  const ox = Math.round(x - 6 * PX);
-  const oy = Math.round(y - 22 * PX);
+export function drawPerson(ctx, x, y, look, { frame = 0, walking = false, raised = false, px = PX, cup = false } = {}) {
+  const k = px;
+  const ox = Math.round(x - 6 * k);
+  const oy = Math.round(y - 22 * k);
   const p = (cx, cy, w, h, color) => {
     ctx.fillStyle = color;
-    ctx.fillRect(ox + cx * PX, oy + cy * PX, w * PX, h * PX);
+    ctx.fillRect(ox + cx * k, oy + cy * k, w * k, h * k);
   };
 
   // sombra
   ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
   ctx.beginPath();
-  ctx.ellipse(x, y, 5.5 * PX, 1.6 * PX, 0, 0, Math.PI * 2);
+  ctx.ellipse(x, y, 5.5 * k, 1.6 * k, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // piernas y zapatos
@@ -90,6 +91,11 @@ export function drawPerson(ctx, x, y, look, { frame = 0, walking = false, raised
     p(10, 15, 1, 1, look.skin);
   }
 
+  if (cup) {
+    p(10, 12, 2, 3, "#F2F2F2"); // taza
+    p(10, 12, 2, 1, "#6B4A32");
+  }
+
   // cabeza
   p(5, 8, 2, 1, look.skin);
   p(3, 2, 6, 6, look.skin);
@@ -108,45 +114,4 @@ export function drawPerson(ctx, x, y, look, { frame = 0, walking = false, raised
   } else if (look.style === "mono") {
     p(5, -1, 2, 2, look.hair);
   }
-}
-
-/** Escritorio visto de frente: tablero, monitor y panel frontal. */
-export function drawDeskBack(ctx, x, y, accent) {
-  ctx.fillStyle = "#111111";
-  ctx.fillRect(x - 13, y - 46, 26, 17); // monitor
-  ctx.fillStyle = accent;
-  ctx.fillRect(x - 11, y - 44, 22, 13);
-  ctx.fillStyle = "rgba(255,255,255,0.35)";
-  ctx.fillRect(x - 9, y - 42, 9, 2);
-  ctx.fillStyle = "#111111";
-  ctx.fillRect(x - 2, y - 29, 4, 4);
-}
-
-export function drawDeskFront(ctx, x, y) {
-  ctx.fillStyle = "#5C5C5C";
-  ctx.fillRect(x - 44, y - 20, 88, 8); // tablero
-  ctx.fillStyle = "#3A3A3A";
-  ctx.fillRect(x - 44, y - 12, 88, 20); // panel frontal
-  ctx.fillStyle = "#2B2B2B";
-  ctx.fillRect(x - 40, y - 8, 80, 2);
-}
-
-export function drawPlant(ctx, x, y) {
-  ctx.fillStyle = "#454545";
-  ctx.fillRect(x - 7, y - 10, 14, 10);
-  ctx.fillStyle = "#3F7D4E";
-  ctx.fillRect(x - 10, y - 26, 20, 16);
-  ctx.fillStyle = "#4F9960";
-  ctx.fillRect(x - 6, y - 32, 12, 10);
-}
-
-export function drawMeetingTable(ctx, cx, cy, w, h) {
-  ctx.fillStyle = "#2E2E2E";
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + 4, w / 2, h / 2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = "#4A4A4A";
-  ctx.beginPath();
-  ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
-  ctx.fill();
 }
