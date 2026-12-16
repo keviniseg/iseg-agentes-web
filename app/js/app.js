@@ -274,6 +274,20 @@ async function route() {
   if (view === "procesos" && !id) return renderMapa(ctx());
   if (view === "disenos" && id && state.agents.some((a) => a.id === "diseno")) return renderTablero(ctx(), id);
   if (view === "admin" && state.me.rol === "admin") return renderAdmin();
+  if (view === "microsoft") {
+    // Vuelta desde Microsoft: #/microsoft/ok | cancelado | error?motivo=…
+    const [resultado, query] = (id || "").split("?");
+    const motivo = new URLSearchParams(query || "").get("motivo");
+    const aviso =
+      resultado === "ok"
+        ? { ok: true, texto: "Listo: tu cuenta Microsoft quedó conectada." }
+        : resultado === "cancelado"
+          ? { ok: false, texto: "Cancelaste la conexión. Puedes intentarlo de nuevo." }
+          : { ok: false, texto: motivo || "No se pudo conectar la cuenta Microsoft." };
+    history.replaceState(null, "", "#/procesos");
+    renderMapa(ctx());
+    return openMicrosoft(aviso);
+  }
   if (view === "procesos" && id) {
     try {
       const p = await api(`/procesos/${id}`);
@@ -582,6 +596,48 @@ fullDialog.querySelectorAll("[data-zoom]").forEach((b) =>
   }),
 );
 $("#bpmn-full-close").addEventListener("click", () => fullDialog.close());
+
+// ------------------------------------------------------------------ cuenta Microsoft
+const msDialog = $("#ms-dialog");
+async function openMicrosoft(aviso) {
+  const body = $("#ms-body");
+  $("#ms-on").hidden = $("#ms-off").hidden = true;
+  body.replaceChildren(el("p", { class: "faint" }, "Revisando…"));
+  if (!msDialog.open) msDialog.showModal();
+  try {
+    const st = await api("/auth/microsoft");
+    const out = [];
+    if (aviso) out.push(el("p", { class: aviso.ok ? "ms-ok" : "error" }, aviso.texto));
+    if (!st.disponible) out.push(el("p", { class: "faint" }, "El servidor todavía no tiene configurada la app de Microsoft."));
+    else if (st.conectada) {
+      out.push(el("p", {}, "Conectada como ", el("strong", {}, st.correo), "."));
+      $("#ms-off").hidden = false;
+    } else {
+      out.push(el("p", {}, "No conectada."));
+      $("#ms-on").hidden = false;
+    }
+    body.replaceChildren(...out);
+  } catch (e) {
+    body.replaceChildren(el("p", { class: "error" }, e.message));
+  }
+}
+$("#ms-account").addEventListener("click", () => openMicrosoft());
+$("#ms-close").addEventListener("click", () => msDialog.close());
+$("#ms-on").addEventListener("click", async () => {
+  try {
+    const { url } = await api("/auth/microsoft/conectar", { method: "POST" });
+    const destino = new URL(url);
+    if (destino.protocol !== "https:" || destino.hostname !== "login.microsoftonline.com") throw new Error("Respuesta inesperada del servidor.");
+    location.href = url;
+  } catch (e) {
+    $("#ms-body").replaceChildren(el("p", { class: "error" }, e.message));
+  }
+});
+$("#ms-off").addEventListener("click", async () => {
+  await api("/auth/microsoft", { method: "DELETE" });
+  toast("Cuenta Microsoft desconectada.");
+  openMicrosoft();
+});
 
 // ------------------------------------------------------------------ contraseña
 const passDialog = $("#pass-dialog");

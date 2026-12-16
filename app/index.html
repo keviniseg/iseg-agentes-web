@@ -38,6 +38,9 @@
               <span class="side-user-name" id="user-name"></span>
               <span class="side-user-mail" id="user-mail"></span>
             </div>
+            <button class="side-logout" id="ms-account" type="button" aria-label="Cuenta Microsoft" title="Cuenta Microsoft">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg>
+            </button>
             <button class="side-logout" id="change-pass" type="button" aria-label="Cambiar contraseña" title="Cambiar contraseña">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 21 2"/><path d="m16 7 3 3"/><path d="m19 4 2 2"/></svg>
             </button>
@@ -71,6 +74,16 @@
     </dialog>
 
     <!-- Cambio de contraseña -->
+    <dialog id="ms-dialog" class="pass-dialog" aria-labelledby="ms-title">
+      <h2 id="ms-title">Cuenta Microsoft</h2>
+      <p class="faint">Conéctala para que los agentes puedan agendar reuniones de Teams, enviar correos y mensajes a tu nombre. Nada se envía sin que lo apruebes.</p>
+      <div id="ms-body" aria-live="polite"></div>
+      <div class="pass-actions">
+        <button type="button" class="btn quiet" id="ms-close">Cerrar</button>
+        <button type="button" class="btn" id="ms-off" hidden>Desconectar</button>
+        <button type="button" class="btn primary" id="ms-on" hidden>Conectar mi cuenta Microsoft</button>
+      </div>
+    </dialog>
     <dialog id="pass-dialog" class="pass-dialog" aria-labelledby="pass-title">
       <form id="pass-form" method="dialog">
         <h2 id="pass-title">Cambiar contraseña</h2>
