@@ -303,7 +303,7 @@ function renderAgent(agentId) {
   const input = el("textarea", { rows: 2, placeholder: isControl ? "Cuéntame qué proceso quieres documentar…" : "Escribe tu mensaje…", "aria-label": "Mensaje" });
   const send = el("button", { class: "btn primary", type: "submit" }, "Enviar");
   const composer = el("form", { class: "composer" }, input, send);
-  const chat = el("section", { class: "chat", "aria-label": "Conversación" }, messages, composer);
+  const chat = el("section", { class: "chat", "aria-label": "Conversación" }, messages, ...(isControl ? [transcriptBar(agent, (text) => sendMessage(agent, text, messages, send))] : []), composer);
   const workspace = el("div", { class: `workspace${isControl || isDiseno ? " with-panel" : ""}` }, chat);
   if (isControl) workspace.append(processPanel(agent));
   if (isDiseno) workspace.append(designPanel(ctx()));
@@ -332,6 +332,36 @@ function renderAgent(agentId) {
   });
   loadConversation(agent, messages);
   input.focus();
+}
+
+/** Subir la transcripción de una reunión (Teams u otra) para que el agente arme el proceso. */
+function transcriptBar(agent, onReady) {
+  const input = el("input", { type: "file", accept: ".vtt,.docx,.txt", class: "sr-only", id: "tr-file" });
+  const status = el("span", { class: "faint" }, "¿Ya lo explicaron en una reunión? Sube la transcripción de Teams (.vtt o .docx) y el agente arma el proceso desde ahí.");
+  const bar = el("div", { class: "transcript-bar" }, el("label", { class: "btn small quiet", for: "tr-file" }, "Subir transcripción"), status, input);
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    status.textContent = `Leyendo ${file.name}…`;
+    try {
+      const res = await fetch(apiUrl(`/procesos/transcripciones?area=${encodeURIComponent(agent.area)}&nombre=${encodeURIComponent(file.name)}`), {
+        method: "POST",
+        credentials: fetchCredentials,
+        headers: { ...authHeaders(), "X-ISEG-CSRF": "1", "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : res.statusText);
+      const quienes = data.hablantes?.length ? ` Participan: ${data.hablantes.join(", ")}.` : "";
+      status.textContent = `${data.nombre}: ${data.caracteres.toLocaleString("es-PE")} caracteres.${quienes}`;
+      onReady(`Subí la transcripción de una reunión: «${data.nombre}» (transcripcion_id: ${data.transcripcion_id}). Léela, arma el proceso con lo que se dijo y pregúntame solo lo que falte.`);
+    } catch (e) {
+      status.textContent = e.message;
+    } finally {
+      input.value = "";
+    }
+  });
+  return bar;
 }
 
 function newConversation(agentId) {

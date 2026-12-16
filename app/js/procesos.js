@@ -132,6 +132,7 @@ export async function renderMapa(ctx) {
     ),
     el("div", { class: "mapa", id: "mapa" }, el("p", { class: "faint" }, "Cargando procesos…")),
   );
+  $("#mapa").before(comoSeHace(ctx));
   let areas;
   try {
     areas = await api("/procesos/mapa");
@@ -191,6 +192,60 @@ export async function renderMapa(ctx) {
       );
     }),
   );
+}
+
+/** "¿Cómo se hace?": busca en los procesos documentados y muestra los pasos. */
+function comoSeHace(ctx) {
+  const { api, el } = ctx;
+  const input = el("input", { type: "search", id: "csh-q", minlength: 2, maxlength: 300, placeholder: "¿Cómo se hace…? Ej.: qué hago si falta un agente en el puesto", "aria-label": "¿Cómo se hace?" });
+  const out = el("div", { class: "csh-out", "aria-live": "polite" });
+  const form = el("form", { class: "csh", role: "search" }, input, el("button", { class: "btn small primary", type: "submit" }, "Buscar"));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = input.value.trim();
+    if (q.length < 2) return;
+    out.replaceChildren(el("p", { class: "faint" }, "Buscando…"));
+    try {
+      const res = await api(`/procesos/buscar?q=${encodeURIComponent(q)}`);
+      if (!res.length) {
+        out.replaceChildren(el("p", { class: "faint" }, "No hay un proceso documentado que responda eso. Puedes levantarlo con el agente de control de gestión del área."));
+        return;
+      }
+      out.replaceChildren(
+        ...res.map((p) =>
+          el(
+            "article",
+            { class: "csh-item" },
+            el(
+              "header",
+              {},
+              el("h3", {}, p.nombre),
+              el("span", { class: `estado ${p.estado}` }, p.oficial ? "Oficial" : "En revisión, aún no oficial"),
+              el("a", { class: "btn small quiet", href: `#/modelar/${p.proceso_id}` }, "Ver diagrama"),
+            ),
+            p.disparador ? el("p", { class: "faint" }, `Empieza cuando: ${p.disparador}`) : "",
+            el(
+              "ol",
+              {},
+              ...p.pasos.map((s) =>
+                el(
+                  "li",
+                  { class: s.tipo },
+                  el("span", { class: "paso" }, s.tipo === "decision" ? `Decide: ${s.nombre}` : s.nombre),
+                  s.quien ? el("span", { class: "quien" }, s.quien) : "",
+                  s.sistema ? el("span", { class: "faint" }, ` en ${s.sistema}`) : "",
+                ),
+              ),
+            ),
+            p.resultado ? el("p", { class: "faint" }, `Termina con: ${p.resultado}`) : "",
+          ),
+        ),
+      );
+    } catch (err) {
+      out.replaceChildren(el("p", { class: "error" }, err.message));
+    }
+  });
+  return el("section", { class: "csh-box", "aria-label": "¿Cómo se hace?" }, form, out);
 }
 
 function nuevoProceso(ctx, area) {
