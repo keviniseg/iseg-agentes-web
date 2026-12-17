@@ -1,14 +1,21 @@
-// Hablarle al agente: dictado y modo conversación por voz, con lo que trae el navegador
-// (Web Speech API en Chrome y Edge, que usan el reconocimiento de Google y Microsoft).
+// Conversación por voz con el agente, de ida y vuelta (Web Speech API de Chrome y Edge).
 //
-// - Un toque en el micrófono: dicta un mensaje y lo envía al terminar de hablar.
-// - Modo conversación (mantener o doble toque): escucha, envía, lee la respuesta en voz
-//   alta y vuelve a escuchar, hasta que la persona lo apaga. Hablar o tocar el micrófono
-//   mientras el agente habla lo interrumpe.
-// Nada sale por voz sin que se vea en pantalla: el texto queda en el chat como siempre.
+// El micrófono queda abierto durante toda la conversación, también mientras el agente
+// piensa o habla:
+// - Si hablas mientras el agente habla, se calla al instante y te escucha.
+// - Si hablas mientras piensa, se cancela esa respuesta y atiende lo nuevo, junto con lo
+//   que le habías dicho antes (como cuando corriges a alguien a media frase).
+// - Mientras hay un borrador esperando tu aprobación, lo que digas no cancela nada:
+//   aprobar o rechazar se hace con el botón, para que nada salga sin que lo veas.
+// Para no confundir su propia voz con la tuya, se descarta lo que el micrófono capte que
+// repite lo que el agente está diciendo. Con audífonos funciona mejor.
+// Todo queda escrito en el chat como siempre.
 
 const Reconocedor = window.SpeechRecognition || window.webkitSpeechRecognition;
 export const vozDisponible = () => Boolean(Reconocedor) && window.isSecureContext;
+
+const PAUSA_MS = 900; // silencio que da por terminada tu frase antes de enviarla
+const MIN_PALABRAS_INTERRUMPIR = 2;
 
 /** Texto para leer en voz alta: sin markdown, enlaces ni bloques de código. */
 export function paraLeer(md) {
@@ -23,6 +30,18 @@ export function paraLeer(md) {
     .slice(0, 1500);
 }
 
+/** Frases cortas: se interrumpen al instante y evitan el corte de Chrome en textos largos. */
+function frases(texto) {
+  return (texto.match(/[^.!?;:\n]+[.!?;:]?/g) || []).map((f) => f.trim()).filter(Boolean);
+}
+
+const palabras = (t) =>
+  String(t)
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .match(/[a-zñ0-9]{3,}/g) || [];
+
 function vozEspanol() {
   const voces = speechSynthesis.getVoices().filter((v) => v.lang?.toLowerCase().startsWith("es"));
   const orden = ["es-pe", "es-419", "es-mx", "es-us", "es-co", "es-es"];
@@ -36,146 +55,219 @@ function vozEspanol() {
 
 /**
  * Controlador de voz de un chat.
- * opts.enviar(texto) -> Promise que termina cuando el agente terminó su turno.
- * opts.escribir(texto) muestra lo dictado en el cuadro de texto.
- * opts.estado(texto) muestra en qué está la voz.
+ * enviar(texto, turno): envía al agente y termina cuando acaba su turno. Debe asignar
+ *   turno.cancelar = () => … para poder cortarlo si la persona lo interrumpe.
+ * escribir(texto): muestra lo que vas diciendo en el cuadro de texto.
+ * estado(texto): una línea con lo que está pasando.
  */
 export function crearVoz({ enviar, escribir, estado, boton, nombre }) {
   let rec = null;
   let conversando = false;
   let hablando = false;
-  let ocupado = false; // esperando la respuesta del agente
+  let dicho = new Set(); // palabras que el agente dijo hace poco (para descartar su eco)
+  let turno = null; // { texto, cancelar } mientras el agente piensa
+  let esperandoAprobacion = false;
+  let frase = ""; // lo que llevas dicho y aún no se envía
+  let pausa = null;
 
   const pintar = (modo) => {
     boton.dataset.modo = modo;
-    boton.setAttribute("aria-pressed", String(modo !== "inactivo"));
-    boton.title = conversando ? "Terminar la conversación por voz" : "Hablar (doble clic: conversación por voz)";
+    boton.setAttribute("aria-pressed", String(conversando));
+    boton.title = conversando ? "Terminar la conversación por voz" : `Conversar por voz con ${nombre}`;
+  };
+  const modo = () => (hablando ? "hablando" : turno ? "pensando" : conversando ? "escuchando" : "inactivo");
+  const refrescar = () => {
+    pintar(modo());
+    if (!conversando) return estado("");
+    if (esperandoAprobacion) return estado("Revisa el borrador en pantalla y apruébalo o recházalo con el botón.");
+    if (hablando) return estado(`${nombre} está hablando. Háblale para interrumpirlo.`);
+    if (turno) return estado(`${nombre} está pensando. Si quieres cambiar algo, díselo.`);
+    estado("Te escucho. Toca el micrófono para terminar.");
   };
 
+  // ---------------------------------------------------------------- hablar
+  let generacion = 0; // cada decir() es una generación; los avisos de una vieja se ignoran
+
   function callar() {
-    if (hablando || speechSynthesis.speaking) speechSynthesis.cancel();
+    generacion++;
+    if (hablando || speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
     hablando = false;
   }
 
   function decir(texto) {
+    const partes = frases(paraLeer(texto));
+    if (!partes.length || !("speechSynthesis" in window)) return Promise.resolve();
+    callar();
+    const mia = generacion;
+    const vigente = () => mia === generacion;
+    dicho = new Set(palabras(texto));
+    const v = vozEspanol();
+    hablando = true;
+    refrescar();
     return new Promise((ok) => {
-      const limpio = paraLeer(texto);
-      if (!limpio || !("speechSynthesis" in window)) return ok();
-      callar();
-      const u = new SpeechSynthesisUtterance(limpio);
-      const v = vozEspanol();
-      if (v) u.voice = v;
-      u.lang = v?.lang || "es-PE";
-      u.rate = 1.05;
-      u.onend = u.onerror = () => {
-        hablando = false;
-        if (ocupado) pintar("pensando");
-        ok();
-      };
-      hablando = true;
-      pintar("hablando");
-      estado(`${nombre} está hablando. Toca el micrófono para interrumpir.`);
-      speechSynthesis.speak(u);
+      partes.forEach((p, i) => {
+        const u = new SpeechSynthesisUtterance(p);
+        if (v) u.voice = v;
+        u.lang = v?.lang || "es-PE";
+        u.rate = 1.08;
+        u.onerror = () => {
+          if (vigente()) {
+            hablando = false;
+            refrescar();
+          }
+          ok();
+        };
+        if (i === partes.length - 1)
+          u.onend = () => {
+            if (!vigente()) return ok();
+            hablando = false;
+            setTimeout(() => !hablando && (dicho = new Set()), 1500); // el eco llega con retraso
+            refrescar();
+            ok();
+          };
+        speechSynthesis.speak(u);
+      });
     });
   }
 
-  function escuchar() {
-    if (ocupado) return;
-    callar();
-    rec = new Reconocedor();
-    rec.lang = "es-PE";
-    rec.interimResults = true;
-    rec.continuous = false;
-    let final = "";
-    rec.onresult = (e) => {
+  /** ¿Lo que captó el micrófono es el propio agente hablando por los parlantes? */
+  function esEco(texto) {
+    const p = palabras(texto);
+    if (!p.length) return true;
+    if (!dicho.size) return false;
+    const repetidas = p.filter((w) => dicho.has(w)).length;
+    return repetidas / p.length >= 0.6;
+  }
+
+  // ---------------------------------------------------------------- escuchar
+  function abrirMicrofono() {
+    if (rec || !conversando) return;
+    const este = new Reconocedor();
+    rec = este;
+    este.lang = "es-PE";
+    este.interimResults = true;
+    este.continuous = true;
+    este.onresult = (e) => {
+      if (rec !== este) return;
+      if (esperandoAprobacion) return;
+      let final = "";
       let parcial = "";
-      for (const r of e.results) (r.isFinal ? (final += r[0].transcript) : (parcial += r[0].transcript));
-      escribir((final + parcial).trim());
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) final += r[0].transcript;
+        else parcial += r[0].transcript;
+      }
+      const oido = (final || parcial).trim();
+      if (!oido || esEco(oido)) return;
+      // Te está escuchando: si el agente hablaba, se calla en cuanto dices algo.
+      if (hablando && palabras(oido).length >= MIN_PALABRAS_INTERRUMPIR) {
+        callar();
+        refrescar();
+      }
+      clearTimeout(pausa);
+      if (final) frase = `${frase} ${final}`.trim();
+      escribir(`${frase} ${parcial}`.trim());
+      pausa = setTimeout(cerrarFrase, PAUSA_MS);
     };
-    rec.onerror = (e) => {
+    este.onerror = (e) => {
+      if (rec !== este) return;
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
         conversando = false;
         estado("El navegador no tiene permiso para usar el micrófono. Actívalo en el candado de la barra de direcciones.");
-      } else if (e.error === "no-speech") {
-        estado(conversando ? "No te escuché. Sigo atento." : "No te escuché. Toca el micrófono para intentar de nuevo.");
-      }
-    };
-    rec.onend = () => {
-      rec = null;
-      const texto = final.trim();
-      if (!texto) {
-        if (conversando && !ocupado) return escuchar();
         pintar("inactivo");
-        return;
       }
-      procesar(texto);
     };
-    pintar("escuchando");
-    estado(conversando ? "Conversación por voz: te escucho. Doble clic en el micrófono para terminar." : "Te escucho…");
-    rec.start();
+    // Chrome cierra el reconocimiento tras un rato de silencio: se reabre mientras dure la conversación.
+    este.onend = () => {
+      if (rec !== este) return; // un reconocedor viejo (abortado) no toca al actual
+      rec = null;
+      if (conversando) setTimeout(abrirMicrofono, 150);
+    };
+    este.start();
+  }
+
+  let cancelando = null; // { textos } mientras se corta un turno: lo que digas se suma
+
+  async function cerrarFrase() {
+    const texto = frase.trim();
+    frase = "";
+    if (!texto || !conversando) return;
+    escribir("");
+    if (cancelando) {
+      cancelando.textos.push(texto);
+      return;
+    }
+    if (turno) {
+      // Lo interrumpiste mientras pensaba: se corta esa respuesta y va todo junto.
+      const previo = turno;
+      const corte = { textos: [texto] };
+      cancelando = corte;
+      estado(`Entendido, ${nombre} cambia de rumbo…`);
+      try {
+        await previo.cancelar?.();
+      } finally {
+        cancelando = null;
+      }
+      if (turno === previo) turno = null;
+      if (!conversando) return refrescar();
+      return procesar(`${previo.texto}\n\n(Te interrumpo) ${corte.textos.join(" ")}`);
+    }
+    callar();
+    procesar(texto);
   }
 
   async function procesar(texto) {
-    escribir("");
-    ocupado = true;
-    pintar("pensando");
-    estado(`${nombre} está respondiendo…`);
+    const mio = { texto, cancelar: null };
+    turno = mio;
+    refrescar();
     try {
-      await enviar(texto);
-    } finally {
-      ocupado = false;
+      await enviar(texto, mio);
+    } catch {
+      /* el chat ya muestra el error */
     }
-    if (conversando) escuchar();
-    else {
-      pintar("inactivo");
-      estado("");
-    }
+    if (turno === mio) turno = null;
+    refrescar();
+  }
+
+  // ---------------------------------------------------------------- encender y apagar
+  function conversar(primero) {
+    conversando = true;
+    speechSynthesis.getVoices(); // Chrome carga las voces la primera vez que se piden
+    abrirMicrofono();
+    refrescar();
+    if (primero) procesar(primero);
   }
 
   function detener() {
     conversando = false;
+    clearTimeout(pausa);
+    frase = "";
     callar();
     rec?.abort();
     rec = null;
-    pintar("inactivo");
-    estado("");
+    refrescar();
   }
 
-  let ultimoToque = 0;
-  boton.addEventListener("click", () => {
-    const ahora = Date.now();
-    const doble = ahora - ultimoToque < 350;
-    ultimoToque = ahora;
-    if (doble) {
-      // doble clic: entra o sale del modo conversación
-      if (conversando) return detener();
-      conversando = true;
-      rec?.abort();
-      return setTimeout(escuchar, 50);
-    }
-    if (hablando) {
-      callar();
-      return conversando ? escuchar() : (pintar("inactivo"), estado(""));
-    }
-    if (rec) {
-      rec.stop(); // termina de dictar y envía
-      return;
-    }
-    if (!ocupado) setTimeout(() => !rec && !conversando && escuchar(), 360); // espera por si es doble clic
-  });
-
+  boton.addEventListener("click", () => (conversando ? detener() : conversar()));
   pintar("inactivo");
+
   return {
-    /** Lee en voz alta la respuesta del agente si la persona está hablando por voz. */
-    responder: (texto) => (conversando || ocupado ? decir(texto) : Promise.resolve()),
-    detener,
-    /** Entra en modo conversación; si trae un primer pedido (dictado en el inicio), lo envía. */
-    conversar: (primero) => {
-      conversando = true;
-      return primero ? procesar(primero) : escuchar();
+    /** Lee en voz alta la respuesta del agente si la conversación es por voz. */
+    responder: (texto) => (conversando ? decir(texto) : Promise.resolve()),
+    /** Un borrador espera aprobación: la voz no corta el turno hasta que se decida. */
+    esperarAprobacion: (si) => {
+      esperandoAprobacion = si;
+      if (si) {
+        clearTimeout(pausa);
+        frase = "";
+        escribir("");
+      }
+      refrescar();
     },
+    conversar,
+    detener,
     get activa() {
-      return conversando || Boolean(rec) || ocupado;
+      return conversando;
     },
   };
 }

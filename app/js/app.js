@@ -123,9 +123,10 @@ async function api(path, { method = "GET", body } = {}) {
 }
 
 /** POST con respuesta SSE (fetch + lector): EventSource no permite POST. */
-async function streamChat(agentId, body, onEvent) {
+async function streamChat(agentId, body, onEvent, signal) {
   const res = await fetch(apiUrl(`/agentes/${agentId}/chat`), {
     method: "POST",
+    signal,
     credentials: fetchCredentials,
     headers: { ...authHeaders(), "Content-Type": "application/json", "X-ISEG-CSRF": "1" },
     body: JSON.stringify({ ...body, stream: true }),
@@ -329,13 +330,31 @@ async function renderAgent(agentId) {
         nombre: agent.personaje.split(" ")[0],
         escribir: (t) => (input.value = t),
         estado: (t) => (vozEstado.textContent = t),
-        enviar: async (texto) => {
+        enviar: async (texto, turno) => {
+          const corte = new AbortController();
+          let avisarRun;
+          const runId = new Promise((r) => (avisarRun = r));
+          // Cortar el turno: primero se espera el id de la corrida (llega en el primer evento),
+          // luego se deja de escuchar la respuesta y se cancela en el servidor, esperando a que
+          // termine de cancelarse para no pisar la conversación con el turno nuevo.
+          turno.cancelar = async () => {
+            const id = await Promise.race([runId, new Promise((r) => setTimeout(() => r(null), 8000))]);
+            corte.abort();
+            if (id) await api(`/corridas/${id}`, { method: "DELETE" }).catch(() => {});
+          };
           let lectura = Promise.resolve();
           await sendMessage(agent, texto, messages, send, {
+            signal: corte.signal,
+            onRun: (id) => avisarRun(id),
             onText: (t) => (lectura = state.voz.responder(t)),
-            onApproval: () => (lectura = lectura.then(() => state.voz.responder("Te dejé el borrador en pantalla. Revísalo y apruébalo con el botón."))),
+            onApproval: () => {
+              state.voz.esperarAprobacion(true);
+              lectura = state.voz.responder("Te dejé el borrador en pantalla. Revísalo y apruébalo o recházalo con el botón.");
+            },
+            onDecided: () => state.voz.esperarAprobacion(false),
           });
-          await lectura;
+          avisarRun(null); // si falló antes de empezar, cancelar no espera en vano
+          if (!corte.signal.aborted) await lectura;
         },
       })
     : null;
@@ -450,7 +469,7 @@ function emptyChat(agent, messages) {
     diseno: "Cuéntale qué tablero necesitas y sube tu planilla en el panel de la derecha. Te hará preguntas para llenar el requerimiento y generará el tablero con la plantilla de InsightX.",
     admin: "Pregunta por usuarios, accesos, uso o auditoría de la plataforma.",
   };
-  const voz = vozDisponible() ? el("p", { class: "voz-tip" }, "También puedes hablarle: toca el micrófono para dictar, o haz doble clic para conversar por voz.") : null;
+  const voz = vozDisponible() ? el("p", { class: "voz-tip" }, "También puedes hablarle: toca el micrófono y conversa. Puedes interrumpirlo cuando quieras, como en una llamada.") : null;
   messages.replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, `Habla con ${agent.personaje}`), tips[agent.tipo] || agent.descripcion, voz));
 }
 
@@ -489,6 +508,7 @@ async function sendMessage(agent, text, messages, sendBtn, hooks = {}) {
     await streamChat(agent.id, { mensaje: text, thread_id: threadId || null }, (type, ev) => {
       if (state.scene && ev.tipo) state.scene.apply(ev);
       if (type === "accepted") {
+        hooks.onRun?.(ev.run_id);
         threadId = ev.thread_id;
         state.threads[agent.id] = threadId;
         save(`iseg_threads_${state.me.email}`, state.threads);
@@ -505,13 +525,14 @@ async function sendMessage(agent, text, messages, sendBtn, hooks = {}) {
         hooks.onApproval?.(ev);
       } else if (type === "approval_decided") {
         markDecided(ev);
+        hooks.onDecided?.(ev);
       } else if (type === "tool_denied") {
         activity.append(el("span", { class: "chip" }, `⛔ ${ev.motivo}`));
       } else if (type === "run_finished" && ev.estado !== "completado") {
         activity.append(el("span", { class: "chip" }, `La respuesta terminó con estado ${ev.estado}`));
       }
       messages.scrollTop = messages.scrollHeight;
-    });
+    }, hooks.signal);
     if (!gotText && threadId) {
       const conv = await api(`/conversaciones/${threadId}`);
       setText(conv.turnos.at(-1)?.salida || "(sin respuesta)");
@@ -519,7 +540,11 @@ async function sendMessage(agent, text, messages, sendBtn, hooks = {}) {
     }
   } catch (err) {
     body.classList.remove("thinking");
-    body.replaceChildren(el("p", { class: "error" }, err.message));
+    if (err.name === "AbortError") {
+      // La persona lo interrumpió por voz: esta respuesta se descarta.
+      bubble.classList.add("interrumpida");
+      body.replaceChildren(el("p", { class: "muted" }, "Interrumpida. Respondo a lo que me dijiste después."));
+    } else body.replaceChildren(el("p", { class: "error" }, err.message));
   } finally {
     sendBtn.disabled = false;
     if (agent.tipo === "control") refreshProcesses(agent);

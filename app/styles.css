@@ -350,6 +350,7 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px
 @media (prefers-reduced-motion: reduce) { .mic[data-modo="escuchando"] .mic-ring { animation: none; } }
 .voz-estado { padding: 0 28px; font-size: 13px; color: var(--accent); min-height: 0; }
 .voz-estado:empty { display: none; }
+.msg.interrumpida .body { opacity: 0.7; }
 .voz-tip { margin-top: 12px; font-size: 13px; color: var(--faint); }
 .voz-estado:not(:empty) { padding-top: 10px; }
 
