@@ -245,7 +245,7 @@ function markNav(id) {
   );
 }
 
-const ctx = () => ({ api, el, $, toast, fmtDate, state, markNav });
+const ctx = () => ({ api, el, $, toast, fmtDate, state, markNav, svgMic });
 
 async function route() {
   if (!state.me) return;
@@ -371,10 +371,14 @@ async function renderAgent(agentId) {
   await loadConversation(agent, messages);
   input.focus();
   if (state.pedidoInicial) {
-    // Pedido escrito en el inicio: se envía apenas se abre el chat.
+    // Pedido hecho en el inicio: se envía apenas se abre el chat. Si fue hablado,
+    // la conversación sigue por voz (responde en voz alta y vuelve a escuchar).
     const t = state.pedidoInicial;
+    const porVoz = state.pedidoPorVoz && state.voz;
     state.pedidoInicial = null;
-    sendMessage(agent, t, messages, send);
+    state.pedidoPorVoz = false;
+    if (porVoz) state.voz.conversar(t);
+    else sendMessage(agent, t, messages, send);
   }
 }
 

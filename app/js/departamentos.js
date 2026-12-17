@@ -5,6 +5,7 @@
 // La oficina y los personajes vienen de la oficina virtual (ui/static). La ruta relativa
 // funciona servida por FastAPI (/app -> /oficina) y en GitHub Pages (app/ -> oficina/).
 import { Office } from "../../oficina/js/office.js";
+import { vozDisponible } from "./voz.js";
 import { drawPerson, makeLook } from "../../oficina/js/sprites.js";
 
 export const DEPTOS = [
@@ -200,16 +201,61 @@ const numero = (el, v, cls = "kpi") => (typeof v === "number" ? el("span", { cla
 
 function pedirBar(ctx, lucia) {
   const { el, state } = ctx;
-  const input = el("input", { type: "text", placeholder: "Pídele algo a Lucía: “agenda 15 minutos con José mañana”", "aria-label": `Pídele algo a ${lucia.personaje}`, maxlength: 2000 });
-  const form = el("form", { class: "pedir", role: "search" }, avatar(el, lucia), input, el("button", { class: "btn primary", type: "submit" }, "Pedir"));
+  const input = el("input", { type: "text", placeholder: "Pídele algo a Lucía, o toca el micrófono y háblale", "aria-label": `Pídele algo a ${lucia.personaje}`, maxlength: 2000 });
+  const ir = (t, porVoz = false) => {
+    state.pedidoInicial = t; // renderAgent lo envía al abrir el chat
+    state.pedidoPorVoz = porVoz;
+    location.hash = `#/agente/${lucia.id}`;
+  };
+  const mic = vozDisponible() ? micInicio(ctx, input, lucia, (t) => ir(t, true)) : null;
+  const form = el("form", { class: "pedir", role: "search" }, avatar(el, lucia), input, mic, el("button", { class: "btn primary", type: "submit" }, "Pedir"));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     const t = input.value.trim();
     if (!t) return input.focus();
-    state.pedidoInicial = t; // renderAgent lo envía al abrir el chat
-    location.hash = `#/agente/${lucia.id}`;
+    ir(t);
   });
   return form;
+}
+
+/** Micrófono del inicio: dictas el pedido y se abre el chat de Lucía en conversación por voz. */
+function micInicio(ctx, input, lucia, listo) {
+  const { el, svgMic } = ctx;
+  const nombre = lucia.personaje.split(" ")[0];
+  const boton = el("button", { class: "mic mic-sm", type: "button", "data-modo": "inactivo", "aria-pressed": "false", "aria-label": `Hablarle a ${nombre}`, title: `Hablarle a ${nombre}` }, el("span", { class: "mic-ring", "aria-hidden": "true" }), svgMic());
+  let rec = null;
+  boton.addEventListener("click", () => {
+    if (rec) return rec.stop();
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+    rec = new R();
+    rec.lang = "es-PE";
+    rec.interimResults = true;
+    let final = "";
+    const placeholder = input.placeholder;
+    rec.onstart = () => {
+      boton.dataset.modo = "escuchando";
+      boton.setAttribute("aria-pressed", "true");
+      input.placeholder = "Te escucho…";
+    };
+    rec.onresult = (e) => {
+      let parcial = "";
+      for (const r of e.results) (r.isFinal ? (final += r[0].transcript) : (parcial += r[0].transcript));
+      input.value = (final + parcial).trim();
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") input.placeholder = "Activa el micrófono en el candado de la barra de direcciones.";
+    };
+    rec.onend = () => {
+      rec = null;
+      boton.dataset.modo = "inactivo";
+      boton.setAttribute("aria-pressed", "false");
+      if (input.placeholder === "Te escucho…") input.placeholder = placeholder;
+      const t = final.trim();
+      if (t) listo(t);
+    };
+    rec.start();
+  });
+  return boton;
 }
 
 function empresa(ctx, datos) {

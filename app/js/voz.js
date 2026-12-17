@@ -100,7 +100,7 @@ export function crearVoz({ enviar, escribir, estado, boton, nombre }) {
         estado(conversando ? "No te escuché. Sigo atento." : "No te escuché. Toca el micrófono para intentar de nuevo.");
       }
     };
-    rec.onend = async () => {
+    rec.onend = () => {
       rec = null;
       const texto = final.trim();
       if (!texto) {
@@ -108,24 +108,28 @@ export function crearVoz({ enviar, escribir, estado, boton, nombre }) {
         pintar("inactivo");
         return;
       }
-      escribir("");
-      ocupado = true;
-      pintar("pensando");
-      estado(`${nombre} está respondiendo…`);
-      try {
-        await enviar(texto);
-      } finally {
-        ocupado = false;
-      }
-      if (conversando) escuchar();
-      else {
-        pintar("inactivo");
-        estado("");
-      }
+      procesar(texto);
     };
     pintar("escuchando");
     estado(conversando ? "Conversación por voz: te escucho. Doble clic en el micrófono para terminar." : "Te escucho…");
     rec.start();
+  }
+
+  async function procesar(texto) {
+    escribir("");
+    ocupado = true;
+    pintar("pensando");
+    estado(`${nombre} está respondiendo…`);
+    try {
+      await enviar(texto);
+    } finally {
+      ocupado = false;
+    }
+    if (conversando) escuchar();
+    else {
+      pintar("inactivo");
+      estado("");
+    }
   }
 
   function detener() {
@@ -165,6 +169,11 @@ export function crearVoz({ enviar, escribir, estado, boton, nombre }) {
     /** Lee en voz alta la respuesta del agente si la persona está hablando por voz. */
     responder: (texto) => (conversando || ocupado ? decir(texto) : Promise.resolve()),
     detener,
+    /** Entra en modo conversación; si trae un primer pedido (dictado en el inicio), lo envía. */
+    conversar: (primero) => {
+      conversando = true;
+      return primero ? procesar(primero) : escuchar();
+    },
     get activa() {
       return conversando || Boolean(rec) || ocupado;
     },
