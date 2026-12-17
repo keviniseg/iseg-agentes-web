@@ -397,6 +397,11 @@ async function loadConversation(agent, messages) {
       messages.append(el("div", { class: "msg agent" }, el("div", { class: "author" }, agent.personaje), body));
     }
     if (!conv.turnos.length) emptyChat(agent, messages);
+    // Si se recargó la página con una acción esperando aprobación, se vuelve a mostrar.
+    const pendientes = await api("/approvals/mias").catch(() => []);
+    for (const a of pendientes) {
+      if (!document.querySelector(`.approval-card[data-aprobacion="${a.aprobacion_id}"]`)) messages.append(approvalCard(a));
+    }
     messages.scrollTop = messages.scrollHeight;
   } catch {
     delete state.threads[agent.id];
@@ -443,6 +448,10 @@ async function sendMessage(agent, text, messages, sendBtn) {
         activity.append(el("span", { class: "chip live" }, `Consulta a ${to ? to.personaje : ev.para}`));
       } else if (type === "message" && !ev.para && ev.agent_id === agent.id) {
         setText(ev.texto);
+      } else if (type === "approval_wait") {
+        bubble.after(approvalCard(ev));
+      } else if (type === "approval_decided") {
+        markDecided(ev);
       } else if (type === "tool_denied") {
         activity.append(el("span", { class: "chip" }, `⛔ ${ev.motivo}`));
       } else if (type === "run_finished" && ev.estado !== "completado") {
@@ -461,6 +470,98 @@ async function sendMessage(agent, text, messages, sendBtn) {
     sendBtn.disabled = false;
     if (agent.tipo === "control") refreshProcesses(agent);
   }
+}
+
+// ------------------------------------------------------------------ aprobaciones en el chat
+// Correos, reuniones y mensajes salen con la cuenta Microsoft de la persona: el agente los
+// prepara y ella los aprueba aquí antes de que se envíen.
+const ACCIONES = {
+  agendar_reunion: "Agendar reunión de Teams",
+  enviar_correo: "Enviar correo",
+  enviar_mensaje_teams: "Enviar mensaje de Teams",
+};
+const ACCIONES_OK = { agendar_reunion: "Aprobar y agendar", enviar_correo: "Aprobar y enviar", enviar_mensaje_teams: "Aprobar y enviar" };
+
+const DIAS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+
+/** "2026-12-21T10:00" (hora de Lima, tal cual la aprueba la persona) -> "Lunes 21/12/2026, 10:00". */
+function fechaLima(v) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})$/.exec(String(v || ""));
+  if (!m) return String(v || "");
+  const dia = DIAS[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
+  return `${dia[0].toUpperCase()}${dia.slice(1)} ${m[3]}/${m[2]}/${m[1]}, ${m[4]}`;
+}
+
+function cuandoReunion(e) {
+  const fin = /T(\d{2}:\d{2})$/.exec(String(e.fin || ""));
+  return `${fechaLima(e.inicio)} a ${fin ? fin[1] : e.fin || "?"} (hora de Lima)`;
+}
+
+function approvalCard(ev) {
+  const e = ev.entrada || {};
+  const fila = (k, v) => (v ? el("div", { class: "ap-row" }, el("span", { class: "ap-k" }, k), el("span", {}, v)) : null);
+  const lista = (v) => (Array.isArray(v) ? v.join(", ") : v || "");
+  let detalle;
+  let texto = null;
+  if (ev.tool === "agendar_reunion") {
+    detalle = [fila("Asunto", e.asunto), fila("Cuándo", cuandoReunion(e)), fila("Invitados", lista(e.asistentes))];
+    texto = e.descripcion;
+  } else if (ev.tool === "enviar_correo") {
+    detalle = [fila("Para", lista(e.para)), fila("CC", lista(e.cc)), fila("Asunto", e.asunto)];
+    texto = e.cuerpo;
+  } else if (ev.tool === "enviar_mensaje_teams") {
+    detalle = [fila("Para", e.para)];
+    texto = e.mensaje;
+  } else {
+    detalle = [el("pre", { class: "ap-json" }, JSON.stringify(e, null, 2))];
+  }
+  const estado = el("p", { class: "ap-status", role: "status" });
+  const motivo = el("input", { class: "ap-motivo", type: "text", placeholder: "Si lo rechazas, dile qué cambiar", "aria-label": "Qué cambiar si lo rechazas" });
+  const aprobar = el("button", { class: "btn small primary", type: "button" }, ACCIONES_OK[ev.tool] || "Aprobar");
+  const rechazar = el("button", { class: "btn small quiet", type: "button" }, "Rechazar");
+  const aviso = el("div", { class: "ap-aviso", hidden: true }, el("span", {}, "Tu cuenta Microsoft no está conectada. Conéctala y vuelve a este chat para aprobar."), el("button", { class: "btn small outline", type: "button", onclick: () => openMicrosoft() }, "Conectar cuenta"));
+  const decide = async (aprobada) => {
+    aprobar.disabled = rechazar.disabled = true;
+    estado.textContent = aprobada ? "Enviando…" : "Avisando al agente…";
+    try {
+      const row = await api(`/approvals/${ev.aprobacion_id}`, { method: "POST", body: { aprobada, motivo: aprobada ? null : motivo.value.trim() || "La persona lo rechazó" } });
+      markDecided({ aprobacion_id: ev.aprobacion_id, aprobada: row.estado === "aprobada", motivo: row.motivo, decidida_por: row.decidida_por });
+    } catch (err) {
+      estado.textContent = err.message;
+      aprobar.disabled = rechazar.disabled = false;
+    }
+  };
+  aprobar.addEventListener("click", () => decide(true));
+  rechazar.addEventListener("click", () => decide(false));
+  const card = el(
+    "section",
+    { class: "approval-card", "data-aprobacion": ev.aprobacion_id, "data-tool": ev.tool, "aria-label": "Acción por aprobar" },
+    el("h3", {}, ACCIONES[ev.tool] || `Aprobar ${ev.tool.replaceAll("_", " ")}`),
+    el("p", { class: "faint" }, "Sale desde tu cuenta Microsoft. Revisa antes de aprobar."),
+    ...detalle.filter(Boolean),
+    texto ? el("div", { class: "ap-text" }, texto) : null,
+    aviso,
+    el("div", { class: "ap-actions" }, motivo, el("div", { class: "ap-buttons" }, rechazar, aprobar)),
+    estado,
+  );
+  api("/auth/microsoft").then((st) => {
+    if (st.conectada) return;
+    aviso.hidden = false;
+    aprobar.disabled = true;
+  }).catch(() => {});
+  return card;
+}
+
+function markDecided(ev) {
+  const card = document.querySelector(`.approval-card[data-aprobacion="${ev.aprobacion_id}"]`);
+  if (!card) return;
+  card.classList.add(ev.aprobada ? "ok" : "no");
+  card.querySelector(".ap-actions")?.remove();
+  card.querySelector(".ap-aviso")?.remove();
+  const hecho = { agendar_reunion: "Aprobada: la reunión se está agendando en tu calendario.", enviar_correo: "Aprobado: el correo sale desde tu cuenta.", enviar_mensaje_teams: "Aprobado: el mensaje sale desde tu Teams." };
+  const tool = card.dataset.tool;
+  const quien = ev.decidida_por === "timeout" ? "Venció sin respuesta: no se envió nada." : ev.aprobada ? hecho[tool] || "Aprobado." : `Rechazado, no se envió nada.${ev.motivo ? ` Le dijiste al agente: «${ev.motivo}».` : ""}`;
+  card.querySelector(".ap-status").textContent = quien;
 }
 
 // ------------------------------------------------------------------ procesos del área

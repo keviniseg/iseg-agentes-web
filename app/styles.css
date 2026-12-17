@@ -398,3 +398,30 @@ dialog::backdrop { background: rgba(10, 10, 10, 0.72); }
 /* ------------------------------------------------------------ cuenta Microsoft */
 .ms-ok { color: var(--accent); }
 #ms-body { margin: 12px 0 4px; }
+
+/* Aprobación de acciones de Microsoft dentro del chat */
+.approval-card {
+  align-self: flex-start;
+  max-width: min(560px, 92%);
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin: 4px 0 8px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 6px;
+}
+.approval-card h3 { margin: 0; font-size: 15px; font-weight: 500; }
+.approval-card .ap-row { display: grid; grid-template-columns: 84px 1fr; gap: 8px; font-size: 14px; }
+.approval-card .ap-k { color: var(--muted); }
+.approval-card .ap-text { white-space: pre-wrap; border-left: 2px solid var(--iseg-mint); padding: 6px 10px; font-size: 14px; max-height: 240px; overflow: auto; }
+.approval-card .ap-json { font-size: 12px; white-space: pre-wrap; margin: 0; }
+.approval-card .ap-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.approval-card .ap-motivo { flex: 1 1 200px; min-width: 0; padding: 6px 10px; font-size: 13px; }
+.approval-card .ap-buttons { display: flex; gap: 8px; margin-left: auto; }
+.approval-card .ap-aviso { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); }
+.approval-card .ap-aviso[hidden] { display: none; }
+.approval-card.ok .ap-status { color: var(--iseg-mint); }
+.approval-card .ap-status { margin: 0; font-size: 13px; color: var(--muted); }
+.approval-card.ok { border-color: var(--iseg-silver); }
+.approval-card.no { border-color: var(--border-strong); opacity: 0.85; }
