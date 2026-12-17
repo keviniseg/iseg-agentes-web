@@ -266,11 +266,13 @@ export class Office {
     this.bounds = { x0: -D * HALF_W - 24, x1: W * HALF_W + 24, y0: -WALL_H - 22, y1: (W + D) * HALF_H + 34 };
     this.last = performance.now();
     this.resize();
-    new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(canvas.parentElement);
     requestAnimationFrame((t) => this.loop(t));
   }
 
   resize() {
+    if (!this.canvas.parentElement) return;
     const box = this.canvas.parentElement.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     this.canvas.width = Math.round(box.width * dpr);
@@ -486,6 +488,11 @@ export class Office {
 
   // ------------------------------------------------------------ ciclo
   loop(now) {
+    // Sacada de la página (cambio de vista en la app): se detiene y suelta el observador.
+    if (!this.canvas.isConnected) {
+      this.observer.disconnect();
+      return;
+    }
     const raw = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     const dt = raw * this.timeScale;

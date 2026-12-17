@@ -1,6 +1,8 @@
 // Agentes ISEG: ingreso, chat por agente (streaming), procesos con BPMN y administración.
 // Sin build: módulo ES nativo. Todo texto de agentes se inserta como texto (nunca innerHTML).
 
+import { crearVoz, vozDisponible } from "./voz.js";
+import { DEPTOS, bandaDepto, deptoDe, renderDepto, renderInicio } from "./departamentos.js";
 import { apiUrl, authHeaders, downloadProps, fetchCredentials, remote, download, setToken } from "./config.js";
 import { designPanel, renderTablero } from "./disenos.js";
 import { canLeave, closeModeler, modelerHash, renderMapa, renderModelador } from "./procesos.js";
@@ -209,55 +211,38 @@ function start(me) {
   route();
 }
 
+/** Menú de la cuenta: accesos de admin (panel y oficina con simulaciones). */
 function renderNav() {
-  const nav = $("#nav");
-  nav.replaceChildren();
-  if (state.agents.some((a) => a.tipo === "control")) {
-    nav.append(
-      el("div", { class: "side-label" }, "Procesos"),
-      el(
-        "a",
-        { class: "side-link", href: "#/procesos", "data-agent": "__mapa", color: "#2BD6C5" },
-        el("span", { class: "dot" }),
-        el("span", { class: "who" }, "Mapa de procesos", el("small", {}, "Ver y dibujar por área")),
-      ),
-    );
-  }
-  const groups = [
-    ["Coordinación", (a) => a.tipo === "orquestador"],
-    ["Control de gestión por área", (a) => a.tipo === "control"],
-    ["Diseño", (a) => a.tipo === "diseno"],
-    ["Administración", (a) => a.tipo === "admin"],
-  ];
-  for (const [label, test] of groups) {
-    const items = state.agents.filter(test);
-    if (!items.length) continue;
-    nav.append(el("div", { class: "side-label" }, label));
-    for (const a of items) {
-      nav.append(
-        el(
-          "a",
-          { class: "side-link", href: `#/agente/${a.id}`, "data-agent": a.id, color: a.color },
-          el("span", { class: "dot" }),
-          el("span", { class: "who" }, a.tipo === "control" ? a.grupo_nombre : a.personaje, el("small", {}, a.tipo === "control" ? a.personaje : a.rol)),
-        ),
-      );
-    }
-  }
+  const extra = $("#menu-admin");
+  extra.replaceChildren();
   if (state.me.rol === "admin") {
-    nav.append(
-      el("div", { class: "side-label" }, "Oficina"),
+    extra.append(
+      el("a", { role: "menuitem", href: "#/admin" }, "Panel de administración"),
       // Relativo: funciona servido por FastAPI (/app -> /oficina) y en GitHub Pages.
-      el("a", { class: "side-link", href: "../oficina/" }, el("span", { class: "dot", color: "#A3D4CC" }), el("span", { class: "who" }, "Oficina virtual", el("small", {}, "Ver a los agentes trabajar"))),
-    );
-    nav.append(
-      el("a", { class: "side-link", href: "#/admin", "data-agent": "__admin" }, el("span", { class: "dot", color: "#BFBFBF" }), el("span", { class: "who" }, "Panel de administración", el("small", {}, "Usuarios, accesos y auditoría"))),
+      el("a", { role: "menuitem", href: "../oficina/" }, "Oficina virtual completa"),
     );
   }
 }
 
+/** Ruta de migas según la vista: Inicio / Departamento / Área o detalle. */
 function markNav(id) {
-  document.querySelectorAll(".side-link").forEach((l) => l.classList.toggle("active", l.dataset.agent === id));
+  $("#user-menu").open = false;
+  const migas = [["Inicio", "#/inicio"]];
+  const depto = (d) => DEPTOS.find((x) => x.id === d);
+  const agent = state.agents.find((a) => a.id === id);
+  if (id === "__mapa") migas.push([depto("control").nombre, "#/depto/control"], ["Mapa de procesos"]);
+  else if (id === "__admin") migas.push(["Panel de administración"]);
+  else if (id?.startsWith("__depto_")) migas.push([depto(id.slice(8)).nombre]);
+  else if (id === "diseno" && location.hash.startsWith("#/disenos")) migas.push([depto("diseno").nombre, "#/depto/diseno"], ["Tablero"]);
+  else if (agent?.tipo === "control") migas.push([depto("control").nombre, "#/depto/control"], [agent.grupo_nombre]);
+  else if (agent) migas.push([depto(deptoDe(agent)).nombre]);
+  const nav = $("#crumbs");
+  nav.replaceChildren(
+    ...migas.flatMap(([t, href], i) => [
+      ...(i ? [el("span", { class: "crumb-sep", "aria-hidden": "true" }, "/")] : []),
+      href && i < migas.length - 1 ? el("a", { href }, t) : el("span", { "aria-current": i === migas.length - 1 ? "page" : null }, t),
+    ]),
+  );
 }
 
 const ctx = () => ({ api, el, $, toast, fmtDate, state, markNav });
@@ -297,39 +282,78 @@ async function route() {
       toast(e.message);
     }
   }
-  const agentId = view === "agente" && state.agents.some((a) => a.id === id) ? id : state.agents[0]?.id;
-  if (!agentId) {
+  state.scene = null;
+  state.voz?.detener();
+  state.voz = null;
+  if (!state.agents.length) {
+    markNav();
     $("#main").replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, "Sin agentes asignados"), "Pide a un administrador que te dé acceso a un agente."));
     return;
   }
-  renderAgent(agentId);
+  if (view === "agente" && state.agents.some((a) => a.id === id)) return renderAgent(id);
+  if (view === "depto" && id) {
+    markNav(`__depto_${id}`);
+    return renderDepto(ctx(), id, renderAgent);
+  }
+  markNav();
+  renderInicio(ctx());
 }
 window.addEventListener("hashchange", route);
 
 // ------------------------------------------------------------------ chat por agente
-function renderAgent(agentId) {
+async function renderAgent(agentId) {
   const agent = state.agents.find((a) => a.id === agentId);
   state.current = agent;
+  state.scene = null;
   markNav(agentId);
   const isControl = agent.tipo === "control";
   const isDiseno = agent.tipo === "diseno";
   const messages = el("div", { class: "messages", "aria-live": "polite" });
   const input = el("textarea", { rows: 2, placeholder: isControl ? "Cuéntame qué proceso quieres documentar…" : "Escribe tu mensaje…", "aria-label": "Mensaje" });
   const send = el("button", { class: "btn primary", type: "submit" }, "Enviar");
-  const composer = el("form", { class: "composer" }, input, send);
-  const chat = el("section", { class: "chat", "aria-label": "Conversación" }, messages, ...(isControl ? [transcriptBar(agent, (text) => sendMessage(agent, text, messages, send))] : []), composer);
+  const mic = vozDisponible()
+    ? el(
+        "button",
+        { class: "mic", type: "button", "aria-label": `Hablarle a ${agent.personaje}` },
+        el("span", { class: "mic-ring", "aria-hidden": "true" }),
+        svgMic(),
+      )
+    : null;
+  const vozEstado = el("p", { class: "voz-estado", role: "status", "aria-live": "polite" });
+  const composer = el("form", { class: "composer" }, input, mic, send);
+  const chat = el("section", { class: "chat", "aria-label": "Conversación" }, messages, ...(isControl ? [transcriptBar(agent, (text) => sendMessage(agent, text, messages, send))] : []), vozEstado, composer);
+  if (state.voz) state.voz.detener();
+  state.voz = mic
+    ? crearVoz({
+        boton: mic,
+        nombre: agent.personaje.split(" ")[0],
+        escribir: (t) => (input.value = t),
+        estado: (t) => (vozEstado.textContent = t),
+        enviar: async (texto) => {
+          let lectura = Promise.resolve();
+          await sendMessage(agent, texto, messages, send, {
+            onText: (t) => (lectura = state.voz.responder(t)),
+            onApproval: () => (lectura = lectura.then(() => state.voz.responder("Te dejé el borrador en pantalla. Revísalo y apruébalo con el botón."))),
+          });
+          await lectura;
+        },
+      })
+    : null;
   const workspace = el("div", { class: `workspace${isControl || isDiseno ? " with-panel" : ""}` }, chat);
   if (isControl) workspace.append(processPanel(agent));
   if (isDiseno) workspace.append(designPanel(ctx()));
 
+  const { banda, toggle } = await bandaDepto(ctx(), deptoDe(agent), { foco: agent.id });
+  if (state.current !== agent) return; // se cambió de vista mientras cargaba
   const head = el(
     "header",
     { class: "page-head" },
-    el("div", {}, el("h1", {}, isControl ? `Control de gestión: ${agent.grupo_nombre}` : agent.personaje), el("p", {}, isControl ? `${agent.personaje}, ${agent.rol}` : agent.rol)),
+    el("div", {}, el("h1", {}, isControl ? `${agent.grupo_nombre}: ${agent.personaje}` : agent.personaje), el("p", {}, isControl ? agent.rol : agent.descripcion)),
     el("div", { class: "spacer" }),
+    toggle,
     el("button", { class: "btn small", type: "button", onclick: () => newConversation(agentId) }, "Nueva conversación"),
   );
-  $("#main").replaceChildren(head, workspace);
+  $("#main").replaceChildren(head, banda, workspace);
 
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -416,10 +440,24 @@ function emptyChat(agent, messages) {
     diseno: "Cuéntale qué tablero necesitas y sube tu planilla en el panel de la derecha. Te hará preguntas para llenar el requerimiento y generará el tablero con la plantilla de InsightX.",
     admin: "Pregunta por usuarios, accesos, uso o auditoría de la plataforma.",
   };
-  messages.replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, `Habla con ${agent.personaje}`), tips[agent.tipo] || agent.descripcion));
+  const voz = vozDisponible() ? el("p", { class: "voz-tip" }, "También puedes hablarle: toca el micrófono para dictar, o haz doble clic para conversar por voz.") : null;
+  messages.replaceChildren(el("div", { class: "empty-chat" }, el("h2", {}, `Habla con ${agent.personaje}`), tips[agent.tipo] || agent.descripcion, voz));
 }
 
-async function sendMessage(agent, text, messages, sendBtn) {
+function svgMic() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  for (const d of ["M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z", "M19 11a7 7 0 0 1-14 0", "M12 18v3"]) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+  }
+  return svg;
+}
+
+async function sendMessage(agent, text, messages, sendBtn, hooks = {}) {
   messages.querySelector(".empty-chat")?.remove();
   messages.append(el("div", { class: "msg user" }, text));
   const body = el("div", { class: "body thinking" }, "Pensando");
@@ -430,13 +468,16 @@ async function sendMessage(agent, text, messages, sendBtn) {
   sendBtn.disabled = true;
   let gotText = false;
   let threadId = state.threads[agent.id];
+  let ultimo = "";
   const setText = (t) => {
     body.classList.remove("thinking");
     body.replaceChildren(markdown(t));
     gotText = true;
+    ultimo = t;
   };
   try {
     await streamChat(agent.id, { mensaje: text, thread_id: threadId || null }, (type, ev) => {
+      if (state.scene && ev.tipo) state.scene.apply(ev);
       if (type === "accepted") {
         threadId = ev.thread_id;
         state.threads[agent.id] = threadId;
@@ -448,8 +489,10 @@ async function sendMessage(agent, text, messages, sendBtn) {
         activity.append(el("span", { class: "chip live" }, `Consulta a ${to ? to.personaje : ev.para}`));
       } else if (type === "message" && !ev.para && ev.agent_id === agent.id) {
         setText(ev.texto);
+        hooks.onText?.(ev.texto);
       } else if (type === "approval_wait") {
         bubble.after(approvalCard(ev));
+        hooks.onApproval?.(ev);
       } else if (type === "approval_decided") {
         markDecided(ev);
       } else if (type === "tool_denied") {
@@ -462,6 +505,7 @@ async function sendMessage(agent, text, messages, sendBtn) {
     if (!gotText && threadId) {
       const conv = await api(`/conversaciones/${threadId}`);
       setText(conv.turnos.at(-1)?.salida || "(sin respuesta)");
+      hooks.onText?.(ultimo);
     }
   } catch (err) {
     body.classList.remove("thinking");
@@ -470,6 +514,7 @@ async function sendMessage(agent, text, messages, sendBtn) {
     sendBtn.disabled = false;
     if (agent.tipo === "control") refreshProcesses(agent);
   }
+  return ultimo;
 }
 
 // ------------------------------------------------------------------ aprobaciones en el chat
@@ -723,6 +768,19 @@ async function openMicrosoft(aviso) {
   }
 }
 $("#ms-account").addEventListener("click", () => openMicrosoft());
+// Menú de la cuenta: se cierra al elegir una opción, al hacer clic fuera o con Esc.
+$("#user-menu .menu").addEventListener("click", (e) => {
+  if (e.target.closest("button, a")) $("#user-menu").open = false;
+});
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#user-menu")) $("#user-menu").open = false;
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#user-menu").open) {
+    $("#user-menu").open = false;
+    $("#user-menu summary").focus();
+  }
+});
 $("#ms-close").addEventListener("click", () => msDialog.close());
 $("#ms-on").addEventListener("click", async () => {
   try {
