@@ -103,117 +103,284 @@ function statsList(el, datos) {
   );
 }
 
-// ------------------------------------------------------------------ retrato del equipo
-/** Los agentes del departamento de pie, con los mismos personajes de la oficina. */
-function retrato(el, team, color) {
-  const canvas = el("canvas", { class: "team-portrait", "aria-hidden": "true" });
-  const pintar = () => {
-    const box = canvas.getBoundingClientRect();
-    if (!box.width) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(box.width * dpr);
-    canvas.height = Math.round(box.height * dpr);
-    const c = canvas.getContext("2d");
-    c.scale(dpr, dpr);
-    c.imageSmoothingEnabled = false;
-    const px = Math.min(4, box.height / 30);
-    const paso = Math.min(px * 17, (box.width - 24) / Math.max(team.length, 1));
-    const x0 = box.width / 2 - (paso * (team.length - 1)) / 2;
-    const piso = box.height - px * 3;
-    c.fillStyle = "rgba(255,255,255,0.05)";
-    c.fillRect(0, piso + px * 0.6, box.width, 1);
-    team.forEach((a, i) => {
-      const look = makeLook({ id: a.id, nivel: a.tipo === "orquestador" ? "general" : "departamento" }, a.color || color);
-      drawPerson(c, Math.round(x0 + paso * i), Math.round(piso), look, { px });
-    });
-  };
-  new ResizeObserver(pintar).observe(canvas);
-  return canvas;
+// ------------------------------------------------------------------ avatares
+/** Avatar pixel-art (cabeza y hombros) con el mismo personaje de la oficina. */
+function avatar(el, a) {
+  const c = el("canvas", { class: "avatar", width: 56, height: 56, title: `${a.personaje}, ${a.tipo === "control" ? a.grupo_nombre : a.rol}`, role: "img", "aria-label": a.personaje });
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = false;
+  g.fillStyle = "#2a2a2a";
+  g.fillRect(0, 0, 56, 56);
+  const look = makeLook({ id: a.id, nivel: a.tipo === "orquestador" ? "general" : "departamento" }, a.color || "#A3D4CC");
+  drawPerson(g, 28, 86, look, { px: 4 }); // pies fuera del cuadro: queda el retrato
+  return c;
+}
+
+function avatares(el, team, max = 5) {
+  const extra = team.length - max;
+  return el("div", { class: "avatares" }, team.slice(0, max).map((a) => avatar(el, a)), extra > 0 ? el("span", { class: "avatar mas" }, `+${extra}`) : null);
 }
 
 // ------------------------------------------------------------------ inicio
+const ICONO = { control: "procesos", coordinacion: "coordinacion", diseno: "tableros", admin: "auditoria", oficina: "oficina" };
+const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
 function saludo() {
   const h = Number(new Intl.DateTimeFormat("es-PE", { hour: "numeric", hour12: false, timeZone: "America/Lima" }).format(new Date()));
   return h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches";
 }
 
-export function renderInicio(ctx) {
-  const { el, $, state } = ctx;
+function hace(iso) {
+  const min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (min < 1) return "ahora";
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `hace ${h} h`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "ayer" : `hace ${d} días`;
+}
+
+/** Inicio tipo centro de operaciones: la empresa en vivo, lo que te toca y cada departamento. */
+export async function renderInicio(ctx) {
+  const { el, $, state, api } = ctx;
   const nombre = state.me.nombre.split(/\s+/)[0];
-  const tarjetas = deptosVisibles(state).map((d) => tarjeta(ctx, d));
+  const fecha = new Intl.DateTimeFormat("es-PE", { weekday: "long", day: "numeric", month: "long", timeZone: "America/Lima" }).format(new Date());
+  const lucia = state.agents.find((a) => a.tipo === "orquestador");
+
+  const pedir = lucia ? pedirBar(ctx, lucia) : null;
+  const grid = el("div", { class: "bento", "aria-busy": "true" });
   $("#main").replaceChildren(
     el(
       "div",
       { class: "inicio" },
-      el("header", { class: "inicio-head" }, el("h1", {}, `${saludo()}, ${nombre}`), el("p", {}, "Toda la empresa trabajando, y abajo cada departamento con su equipo.")),
-      empresa(ctx),
-      el("div", { class: "deptos" }, tarjetas),
+      el("header", { class: "inicio-head" }, el("div", {}, el("p", { class: "inicio-fecha" }, fecha[0].toUpperCase() + fecha.slice(1)), el("h1", {}, `${saludo()}, ${nombre}`)), pedir),
+      grid,
     ),
   );
+
+  let datos = null;
+  try {
+    datos = await api("/inicio");
+  } catch {
+    /* sin resumen: las tarjetas se muestran sin números */
+  }
+  if (!grid.isConnected) return;
+  const visibles = deptosVisibles(state);
+  const tiene = (id) => visibles.some((d) => d.id === id);
+  grid.replaceChildren(
+    ...[
+      empresa(ctx, datos),
+      pendientes(ctx, datos),
+      actividadDias(ctx, datos),
+      tiene("control") ? tileControl(ctx, datos) : null,
+      tiene("coordinacion") ? tile(ctx, "coordinacion", datos?.por_aprobar ? { valor: datos.por_aprobar, texto: datos.por_aprobar === 1 ? "acción por aprobar" : "acciones por aprobar", alerta: true } : { valor: datos?.microsoft?.conectada ? "Conectada" : "Sin conectar", texto: "tu cuenta Microsoft" }) : null,
+      tiene("diseno") ? tile(ctx, "diseno", datos?.disenos ? { valor: datos.disenos.total, texto: datos.disenos.total === 1 ? `tablero, ${datos.disenos.generados} generado` : `tableros, ${datos.disenos.generados} generados` } : null) : null,
+      recientes(ctx, datos),
+      tiene("admin") ? tile(ctx, "admin", null) : null,
+      tiene("oficina") ? tile(ctx, "oficina", null) : null,
+    ].filter(Boolean),
+  );
+  grid.removeAttribute("aria-busy");
+  entrada(grid);
 }
 
-/** Vista total: la oficina completa, con todos los equipos conectados a Lucía. */
-function empresa(ctx) {
+/** Un solo momento de movimiento: los bloques entran en orden y los números cuentan. */
+function entrada(grid) {
+  const M = window.Motion;
+  if (!M || reduce()) return;
+  M.animate(grid.querySelectorAll(".tile"), { opacity: [0, 1], transform: ["translateY(10px)", "none"] }, { duration: 0.45, delay: M.stagger(0.05), ease: [0.16, 1, 0.3, 1] });
+  for (const n of grid.querySelectorAll("[data-cuenta]")) {
+    const fin = Number(n.dataset.cuenta);
+    if (!fin) continue;
+    M.animate(0, fin, { duration: 0.9, ease: [0.16, 1, 0.3, 1], onUpdate: (v) => (n.textContent = Math.round(v).toLocaleString("es-PE")) });
+  }
+}
+
+const numero = (el, v, cls = "kpi") => (typeof v === "number" ? el("span", { class: cls, "data-cuenta": v }, v.toLocaleString("es-PE")) : el("span", { class: `${cls} kpi-texto` }, v));
+
+function pedirBar(ctx, lucia) {
+  const { el, state } = ctx;
+  const input = el("input", { type: "text", placeholder: "Pídele algo a Lucía: “agenda 15 minutos con José mañana”", "aria-label": `Pídele algo a ${lucia.personaje}`, maxlength: 2000 });
+  const form = el("form", { class: "pedir", role: "search" }, avatar(el, lucia), input, el("button", { class: "btn primary", type: "submit" }, "Pedir"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const t = input.value.trim();
+    if (!t) return input.focus();
+    state.pedidoInicial = t; // renderAgent lo envía al abrir el chat
+    location.hash = `#/agente/${lucia.id}`;
+  });
+  return form;
+}
+
+function empresa(ctx, datos) {
   const { el, api, state } = ctx;
-  const canvas = el("canvas", { "aria-label": "Oficina de ISEG con todos los equipos de agentes" });
-  const leyenda = el(
-    "ul",
-    { class: "empresa-leyenda" },
-    deptosVisibles(state)
-      .filter((d) => !d.href)
-      .map((d) => {
-        const team = equipo(state, d);
-        return el("li", {}, el("a", { href: `#/depto/${d.id}`, color: team[0]?.color }, el("span", { class: "dot" }), d.nombre, el("small", {}, team.length === 1 ? team[0].personaje : `${team.length} agentes`)));
-      }),
-  );
+  const canvas = el("canvas", { "aria-label": "Oficina de ISEG con todos los equipos de agentes trabajando" });
   queueMicrotask(async () => {
     try {
       orgCache ||= await api("/org");
       if (!(await enPagina(canvas))) return;
       state.scene = new Office(canvas, orgCache);
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) state.scene.timeScale = 0.4;
+      if (reduce()) state.scene.timeScale = 0.4;
     } catch {
       /* sin oficina: queda la leyenda */
     }
   });
+  const equipos = deptosVisibles(state).filter((d) => !d.href);
   return el(
     "section",
-    { class: "empresa", "aria-label": "Toda la empresa" },
+    { class: "tile tile-empresa", "aria-label": "Toda la empresa" },
     el("div", { class: "scene" }, canvas),
+    el("div", { class: "empresa-top" }, el("h2", {}, "Toda la empresa"), el("p", {}, "Lucía recibe cada pedido, lo deriva al equipo que corresponde y recibe su reporte.")),
     el(
-      "div",
-      { class: "empresa-side" },
-      el("h2", {}, "Toda la empresa"),
-      el("p", { class: "faint" }, "Lucía recibe cada pedido y lo deriva al equipo que corresponde. Cuando un agente termina, vuelve a reportarle."),
-      leyenda,
+      "nav",
+      { class: "empresa-equipos", "aria-label": "Entrar a un departamento" },
+      equipos.map((d) => {
+        const team = equipo(state, d);
+        return el("a", { href: `#/depto/${d.id}`, color: team[0]?.color }, el("span", { class: "dot" }), d.nombre, el("small", {}, team.length));
+      }),
     ),
   );
 }
 
-function tarjeta(ctx, d) {
-  const { el, state } = ctx;
-  const team = equipo(state, d);
-  const color = team[0]?.color || "#A3D4CC";
-  const stats = el("div", { class: "card-stats", "aria-live": "polite" });
-  const quienes =
-    d.id === "oficina"
-      ? "Todos los equipos"
-      : team.length === 1
-        ? `${team[0].personaje}, ${team[0].rol}`
-        : `${team.length} analistas: ${team.map((a) => a.grupo_nombre).join(", ")}`;
-  const portrait = d.id === "oficina" ? state.agents.filter((a) => a.tipo !== "control").concat(state.agents.filter((a) => a.tipo === "control").slice(0, 2)) : team;
-  const card = el(
-    "a",
-    { class: `depto depto-${d.id}`, href: d.href || `#/depto/${d.id}`, color },
-    el("div", { class: "depto-stage" }, retrato(el, portrait, color)),
-    el("div", { class: "depto-body" }, el("h2", {}, d.nombre), el("p", { class: "depto-team" }, quienes), el("p", { class: "depto-lema" }, d.lema), stats),
-  );
-  if (!d.href) {
-    indicadores(ctx, d)
-      .then((datos) => stats.replaceChildren(...datos.slice(0, 2).map((x) => el("span", { class: `chip-stat${x.alerta ? " alerta" : ""}` }, el("strong", {}, x.valor), ` ${x.texto}`))))
-      .catch(() => {});
+function pendientes(ctx, datos) {
+  const { el } = ctx;
+  const items = [];
+  if (datos?.por_aprobar) items.push(el("li", {}, el("a", { href: "#/agente/orquestador" }, el("strong", {}, datos.por_aprobar), datos.por_aprobar === 1 ? " acción espera tu aprobación" : " acciones esperan tu aprobación")));
+  for (const p of datos?.en_revision || []) items.push(el("li", {}, el("a", { href: `#/procesos/${p.proceso_id}` }, el("span", { class: "pend-tag" }, "En revisión"), p.nombre)));
+  if (datos?.microsoft?.disponible && !datos.microsoft.conectada) {
+    items.push(el("li", {}, el("button", { type: "button", class: "linkish", onclick: () => document.getElementById("ms-account").click() }, "Conecta tu cuenta Microsoft para agendar y enviar correos")));
   }
-  return card;
+  return el(
+    "section",
+    { class: "tile tile-pend", "aria-label": "Tus pendientes" },
+    el("header", { class: "tile-head" }, el("img", { src: "iconos/aprobar.svg", alt: "", class: "ico" }), el("h2", {}, "Lo que te toca")),
+    items.length ? el("ul", { class: "pend-list" }, items) : el("p", { class: "vacio" }, "Estás al día. No hay nada esperando por ti."),
+  );
+}
+
+function actividadDias(ctx, datos) {
+  const { el } = ctx;
+  const serie = datos?.por_dia || [];
+  const total = serie.reduce((s, d) => s + Number(d.n), 0);
+  const canvas = el("canvas", { role: "img", "aria-label": `Conversaciones por día en las últimas dos semanas: ${total} en total` });
+  queueMicrotask(async () => {
+    if (!window.Chart || !serie.length || !(await enPagina(canvas))) return;
+    const g = canvas.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 0, canvas.clientHeight || 90);
+    grad.addColorStop(0, "rgba(43, 214, 197, 0.32)");
+    grad.addColorStop(1, "rgba(43, 214, 197, 0)");
+    const dias = serie.map((d) => new Intl.DateTimeFormat("es-PE", { weekday: "short", day: "numeric", timeZone: "UTC" }).format(new Date(d.dia)));
+    new window.Chart(canvas, {
+      type: "line",
+      data: { labels: dias, datasets: [{ data: serie.map((d) => d.n), borderColor: "#2BD6C5", backgroundColor: grad, fill: true, tension: 0.35, borderWidth: 2, pointRadius: 0, pointHoverRadius: 4 }] },
+      options: {
+        maintainAspectRatio: false,
+        animation: reduce() ? false : { duration: 700 },
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { display: false }, tooltip: { displayColors: false, callbacks: { label: (c) => `${c.parsed.y} ${c.parsed.y === 1 ? "conversación" : "conversaciones"}` } } },
+        scales: { x: { display: false }, y: { display: false, beginAtZero: true } },
+      },
+    });
+  });
+  const hoy = Number(serie.at(-1)?.n || 0);
+  return el(
+    "section",
+    { class: "tile tile-dias", "aria-label": "Actividad de las últimas dos semanas" },
+    el("header", { class: "tile-head" }, el("img", { src: "iconos/fecha.svg", alt: "", class: "ico" }), el("h2", {}, datos?.alcance === "plataforma" ? "Actividad de la plataforma" : "Tu actividad")),
+    el("div", { class: "kpi-row" }, numero(el, total), el("span", { class: "kpi-label" }, `conversaciones en 14 días${hoy ? `, ${hoy} hoy` : ""}`)),
+    el("div", { class: "spark" }, canvas),
+  );
+}
+
+function tileControl(ctx, datos) {
+  const { el, state } = ctx;
+  const d = DEPTOS.find((x) => x.id === "control");
+  const team = equipo(state, d);
+  const areas = datos?.por_area || [];
+  const total = areas.reduce((s, a) => s + a.borrador + a.revision + a.aprobado, 0);
+  const rev = areas.reduce((s, a) => s + a.revision, 0);
+  const canvas = el("canvas", { role: "img", "aria-label": `Procesos por área: ${areas.map((a) => `${a.nombre} ${a.borrador + a.revision + a.aprobado}`).join(", ")}` });
+  queueMicrotask(async () => {
+    if (!window.Chart || !areas.length || !(await enPagina(canvas))) return;
+    const serie = (k, color, label) => ({ label, data: areas.map((a) => a[k]), backgroundColor: color, borderRadius: 4, borderSkipped: false, barThickness: 12 });
+    new window.Chart(canvas, {
+      type: "bar",
+      data: { labels: areas.map((a) => a.nombre), datasets: [serie("aprobado", "#A3D4CC", "Aprobados"), serie("revision", "#2BD6C5", "En revisión"), serie("borrador", "#454545", "Borrador")] },
+      options: {
+        indexAxis: "y",
+        maintainAspectRatio: false,
+        animation: reduce() ? false : { duration: 700 },
+        plugins: { legend: { position: "bottom", align: "start", labels: { color: "#BFBFBF", boxWidth: 10, boxHeight: 10, useBorderRadius: true, borderRadius: 2, font: { size: 12 } } }, tooltip: { mode: "index" } },
+        scales: {
+          x: { stacked: true, display: false, beginAtZero: true },
+          y: { stacked: true, grid: { display: false }, border: { display: false }, ticks: { color: "#E8E8E8", font: { size: 12.5 } } },
+        },
+        onClick: (_e, els) => {
+          if (els[0]) location.hash = `#/agente/${areas[els[0].index].agente_id}`;
+        },
+      },
+    });
+  });
+  return el(
+    "a",
+    { class: "tile tile-depto tile-control", href: "#/depto/control", color: team[0]?.color },
+    headDepto(el, d),
+    el("p", { class: "tile-lema" }, d.lema),
+    el("div", { class: "kpi-row" }, numero(el, total), el("span", { class: "kpi-label" }, `procesos en ${areas.length} áreas`), rev ? el("span", { class: "badge" }, `${rev} en revisión`) : null),
+    el("div", { class: "bars" }, canvas),
+    el("footer", { class: "tile-foot" }, avatares(el, team), el("span", { class: "entrar" }, "Entrar")),
+  );
+}
+
+function headDepto(el, d) {
+  return el("header", { class: "tile-head" }, el("img", { src: `iconos/${ICONO[d.id]}.svg`, alt: "", class: "ico" }), el("h2", {}, d.nombre));
+}
+
+function tile(ctx, id, kpi) {
+  const { el, state } = ctx;
+  const d = DEPTOS.find((x) => x.id === id);
+  const team = id === "oficina" ? state.agents : equipo(state, d);
+  const quien = id === "oficina" ? `${state.agents.length} agentes` : team.map((a) => a.personaje).join(", ");
+  return el(
+    "a",
+    { class: `tile tile-depto tile-${id}`, href: d.href || `#/depto/${id}`, color: team[0]?.color },
+    headDepto(el, d),
+    el("p", { class: "tile-lema" }, d.lema),
+    kpi ? el("div", { class: "kpi-row" }, numero(el, kpi.valor, kpi.alerta ? "kpi alerta" : "kpi"), el("span", { class: "kpi-label" }, kpi.texto)) : null,
+    el("footer", { class: "tile-foot" }, avatares(el, team, 4), el("span", { class: "quien" }, quien), el("span", { class: "entrar" }, id === "oficina" ? "Abrir" : "Entrar")),
+  );
+}
+
+function recientes(ctx, datos) {
+  const { el, state } = ctx;
+  const lista = datos?.actividad || [];
+  const nombre = (id) => state.agents.find((a) => a.id === id) || { personaje: id, color: "#648C88" };
+  return el(
+    "section",
+    { class: "tile tile-recientes", "aria-label": "Conversaciones recientes" },
+    el("header", { class: "tile-head" }, el("img", { src: "iconos/personal.svg", alt: "", class: "ico" }), el("h2", {}, "Conversaciones recientes")),
+    lista.length
+      ? el(
+          "ol",
+          { class: "feed" },
+          lista.map((r) => {
+            const a = nombre(r.agent_id);
+            return el(
+              "li",
+              {},
+              el(
+                "a",
+                { href: `#/agente/${r.agent_id}`, color: a.color },
+                el("span", { class: "dot" }),
+                el("span", { class: "feed-who" }, a.tipo === "control" ? `${a.grupo_nombre}` : a.personaje, datos.alcance === "plataforma" && r.usuario ? el("small", {}, ` con ${r.usuario.split("@")[0]}`) : null),
+                el("span", { class: "feed-what" }, r.entrada || "(sin mensaje)"),
+                el("time", { datetime: r.started_at }, r.estado === "en_curso" ? "en curso" : hace(r.started_at)),
+              ),
+            );
+          }),
+        )
+      : el("p", { class: "vacio" }, "Todavía no hay conversaciones. Pídele algo a Lucía arriba para empezar."),
+  );
 }
 
 // ------------------------------------------------------------------ escena del departamento

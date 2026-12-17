@@ -146,49 +146,117 @@ label { display: block; font-size: 13px; color: var(--muted); margin: 14px 0 6px
 }
 @media (max-width: 640px) { .user-name { display: none; } .topbar { gap: 12px; padding: 0 14px; } }
 
-/* ------------------------------------------------------------ inicio */
-.inicio { flex: 1; overflow-y: auto; padding: 36px clamp(20px, 4vw, 56px) 56px; }
-.inicio-head h1 { color: var(--heading); font-size: clamp(28px, 3vw, 38px); font-weight: 300; letter-spacing: -0.01em; }
-.inicio-head p { color: var(--muted); margin-top: 6px; font-size: 15px; }
-
-.empresa {
-  margin-top: 28px; display: grid; grid-template-columns: minmax(0, 1fr) 300px;
-  border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: #161616;
+/* ------------------------------------------------------------ inicio: centro de operaciones */
+.inicio { flex: 1; overflow-y: auto; padding: 32px clamp(20px, 3.4vw, 48px) 56px; }
+.inicio > * { max-width: 1480px; margin-inline: auto; }
+.inicio-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; }
+.inicio-fecha { color: var(--faint); font-size: 13.5px; }
+.inicio-head h1 { color: var(--heading); font-size: clamp(28px, 2.6vw, 36px); font-weight: 300; letter-spacing: -0.01em; line-height: 1.15; margin-top: 2px; }
+.pedir {
+  flex: 0 1 560px; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 8px;
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px;
 }
-.empresa .scene { height: clamp(300px, 42vh, 460px); }
-.empresa-side { padding: 24px; border-left: 1px solid var(--border); background: var(--surface); display: flex; flex-direction: column; gap: 10px; }
-.empresa-side h2 { color: var(--heading); font-size: 18px; font-weight: 500; }
-.empresa-side p { font-size: 13.5px; line-height: 1.55; }
-.empresa-leyenda { list-style: none; display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
-.empresa-leyenda a { display: grid; grid-template-columns: 10px 1fr; column-gap: 10px; align-items: center; padding: 8px 10px; border-radius: 10px; color: var(--text); text-decoration: none; font-size: 14px; }
-.empresa-leyenda a small { grid-column: 2; color: var(--faint); font-size: 12px; }
-.empresa-leyenda a:hover { background: var(--surface-2); color: var(--heading); }
+.pedir:focus-within { border-color: var(--accent-line); box-shadow: var(--ring); }
+.pedir input { border: 0; background: none; padding: 8px 4px; }
+.pedir input:focus-visible { box-shadow: none; }
+.pedir .avatar { width: 32px; height: 32px; }
+
+.bento {
+  margin-top: 24px; display: grid; gap: 16px;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: dense;
+}
+.bento[aria-busy] { min-height: 60vh; }
+.tile {
+  position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0;
+  padding: 20px 22px; border-radius: 18px; background: var(--surface); border: 1px solid var(--border);
+  color: var(--text); text-decoration: none;
+}
+.tile-head { display: flex; align-items: center; gap: 12px; }
+.tile-head h2 { color: var(--heading); font-size: 16px; font-weight: 500; }
+.ico { width: 34px; height: 34px; flex: 0 0 auto; }
+.tile-lema { color: var(--muted); font-size: 13.5px; line-height: 1.55; max-width: 56ch; }
+.kpi-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.kpi { color: var(--heading); font-size: 40px; font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.kpi.kpi-texto { font-size: 24px; }
+.kpi.alerta { color: var(--accent); }
+.kpi-label { color: var(--muted); font-size: 13.5px; }
+.badge { font-size: 12.5px; padding: 3px 10px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.vacio { color: var(--faint); font-size: 14px; margin: auto 0; }
+
+/* Toda la empresa: la escena es el protagonista */
+.tile-empresa { grid-column: span 8; grid-row: span 2; padding: 0; overflow: hidden; background: #151515; min-height: 460px; }
+.tile-empresa .scene { position: absolute; inset: 0; height: auto; }
+.empresa-top { position: relative; padding: 22px 24px 28px; pointer-events: none; background: linear-gradient(180deg, #151515 0%, rgba(21, 21, 21, 0.92) 55%, rgba(21, 21, 21, 0) 100%); }
+.empresa-top p { max-width: 52ch; }
+.empresa-top h2 { color: var(--heading); font-size: 20px; font-weight: 400; }
+.empresa-top p { color: var(--muted); font-size: 13.5px; margin-top: 4px; }
+.empresa-equipos {
+  position: relative; margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; padding: 0 20px 20px;
+}
+.empresa-equipos a {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 999px;
+  background: rgba(26, 26, 26, 0.86); border: 1px solid var(--border-strong); color: var(--text);
+  font-size: 13.5px; text-decoration: none; backdrop-filter: blur(6px);
+}
+.empresa-equipos a small { color: var(--faint); font-size: 12px; }
+.empresa-equipos a:hover { border-color: var(--c, var(--accent-line)); color: var(--heading); }
+
+.tile-pend, .tile-dias { grid-column: span 4; }
+.pend-list { list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.pend-list a, .pend-list .linkish {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 10px;
+  color: var(--text); text-decoration: none; font: inherit; font-size: 14px; text-align: left; background: none; border: 0; cursor: pointer;
+}
+.pend-list a:hover, .pend-list .linkish:hover { background: var(--surface-2); color: var(--heading); }
+.pend-list strong { color: var(--accent); }
+.pend-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.spark { height: 84px; margin: 0 -6px -6px; }
+
+/* Departamentos */
+.tile-depto { cursor: pointer; transition: border-color 160ms ease, background-color 160ms ease; }
+.tile-depto:hover { border-color: var(--c, var(--accent-line)); background: #242424; }
+.tile-depto:hover .entrar { color: var(--accent); }
+.tile-control { grid-column: span 6; grid-row: span 2; }
+.tile-coordinacion, .tile-diseno { grid-column: span 3; }
+.tile-admin, .tile-oficina { grid-column: span 3; }
+.bars { flex: 1; min-height: 190px; }
+.tile-foot { margin-top: auto; display: flex; align-items: center; gap: 12px; padding-top: 4px; }
+.tile-foot .quien { color: var(--faint); font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.entrar { margin-left: auto; color: var(--muted); font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+.avatares { display: flex; }
+.avatar { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--surface); image-rendering: pixelated; background: #2a2a2a; flex: 0 0 auto; }
+.avatares .avatar + .avatar { margin-left: -8px; }
+.avatar.mas { display: inline-flex; align-items: center; justify-content: center; font-size: 11px; color: var(--muted); margin-left: -8px; }
+
+.tile-recientes { grid-column: span 6; grid-row: span 2; }
+.feed { list-style: none; display: flex; flex-direction: column; }
+.feed a {
+  display: grid; grid-template-columns: 10px minmax(90px, 160px) minmax(0, 1fr) auto; align-items: center; column-gap: 12px;
+  padding: 10px 8px; border-radius: 10px; color: var(--text); text-decoration: none; font-size: 14px;
+}
+.feed li + li a { border-top: 1px solid var(--border); border-radius: 0; }
+.feed a:hover { background: var(--surface-2); border-radius: 10px; }
+.feed-who { color: var(--heading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed-who small { color: var(--faint); font-weight: 400; }
+.feed-what { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.feed time { color: var(--faint); font-size: 12.5px; white-space: nowrap; }
 .dot { width: 10px; height: 10px; border-radius: 3px; background: var(--c, var(--iseg-silver)); flex: 0 0 auto; }
 
-.deptos { margin-top: 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; }
-.depto {
-  display: flex; flex-direction: column; text-decoration: none; color: var(--text);
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
+@media (max-width: 1180px) {
+  .tile-empresa { grid-column: span 12; grid-row: auto; min-height: 400px; }
+  .tile-pend, .tile-dias { grid-column: span 6; }
+  .tile-control, .tile-recientes { grid-column: span 12; grid-row: auto; }
+  .tile-coordinacion, .tile-diseno, .tile-admin, .tile-oficina { grid-column: span 6; }
 }
-.depto:hover { border-color: var(--c, var(--accent-line)); }
-.depto:hover h2 { color: var(--c, var(--accent)); }
-.depto-control { grid-column: span 2; }
-@media (max-width: 720px) { .depto-control { grid-column: auto; } }
-.depto-stage {
-  height: 132px; position: relative;
-  background: linear-gradient(180deg, #1c1c1c 0%, #242424 100%);
-  border-bottom: 2px solid var(--c, var(--iseg-silver));
+@media (max-width: 680px) {
+  .bento > .tile { grid-column: 1 / -1; }
+  .tile-empresa { min-height: 340px; }
+  .pedir { flex-basis: 100%; }
+  .feed a { grid-template-columns: 10px 1fr auto; }
+  .feed-what { grid-column: 2 / -1; }
 }
-.team-portrait { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
-.depto-body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
-.depto-body h2 { color: var(--heading); font-size: 19px; font-weight: 500; }
-.depto-team { color: var(--muted); font-size: 13px; }
-.depto-lema { font-size: 14px; line-height: 1.55; color: var(--text); max-width: 60ch; }
-.card-stats { margin-top: auto; padding-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; min-height: 40px; }
-.chip-stat { font-size: 12.5px; color: var(--muted); padding: 4px 10px; border-radius: 999px; background: var(--surface-2); }
-.chip-stat strong { color: var(--heading); font-weight: 600; }
-.chip-stat.alerta { background: var(--accent-soft); color: var(--accent); }
-.chip-stat.alerta strong { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .tile-depto { transition: none; } }
 
 /* ------------------------------------------------------------ banda del departamento */
 .banda { flex: 0 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 280px; border-bottom: 1px solid var(--border); background: #161616; }

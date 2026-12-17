@@ -368,8 +368,14 @@ async function renderAgent(agentId) {
     input.value = "";
     sendMessage(agent, text, messages, send);
   });
-  loadConversation(agent, messages);
+  await loadConversation(agent, messages);
   input.focus();
+  if (state.pedidoInicial) {
+    // Pedido escrito en el inicio: se envía apenas se abre el chat.
+    const t = state.pedidoInicial;
+    state.pedidoInicial = null;
+    sendMessage(agent, t, messages, send);
+  }
 }
 
 /** Subir la transcripción de una reunión (Teams u otra) para que el agente arme el proceso. */
